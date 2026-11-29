@@ -9,6 +9,7 @@
 
 #include "ble_chunker.h"
 #include "config.h"
+#include "ota_manager.h"
 
 namespace kompi {
 
@@ -19,7 +20,10 @@ NimBLECharacteristic* gCharTelemetry = nullptr;
 NimBLECharacteristic* gCharConfig    = nullptr;
 NimBLECharacteristic* gCharDevInfo   = nullptr;
 NimBLECharacteristic* gCharDiag      = nullptr;
+NimBLECharacteristic* gCharOtaCtrl   = nullptr;
+NimBLECharacteristic* gCharOtaData   = nullptr;
 BleGattPhone*         gInstance      = nullptr;
+OtaManager*           gOtaInstance   = nullptr;
 
 bool parseLoraModeString(const String& s, LoraModeConfig& outMode) {
     if (s == "AUTO") {
@@ -45,11 +49,30 @@ class ConfigCharCallbacks : public NimBLECharacteristicCallbacks {
     }
 };
 
+class OtaCtrlCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pCharacteristic) override {
+        if (!gOtaInstance || !gInstance) return;
+        std::string val = pCharacteristic->getValue();
+        gOtaInstance->onControlWrite(val, gInstance->negotiatedMtu());
+    }
+};
+
+class OtaDataCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pCharacteristic) override {
+        if (!gOtaInstance) return;
+        std::string val = pCharacteristic->getValue();
+        gOtaInstance->onDataWrite(reinterpret_cast<const uint8_t*>(val.data()), val.size());
+    }
+};
+
 ConfigCharCallbacks gCfgCallbacks;
+OtaCtrlCallbacks    gOtaCtrlCallbacks;
+OtaDataCallbacks    gOtaDataCallbacks;
 }  // namespace
 
-void BleGattPhone::init(void* nimbleServerPtr, const TrackerConfig& initialCfg) {
+void BleGattPhone::init(void* nimbleServerPtr, const TrackerConfig& initialCfg, OtaManager* otaMgr) {
     gInstance = this;
+    gOtaInstance = otaMgr;
     currentCfg_ = initialCfg;
 
     auto* server = static_cast<NimBLEServer*>(nimbleServerPtr);
@@ -72,18 +95,30 @@ void BleGattPhone::init(void* nimbleServerPtr, const TrackerConfig& initialCfg) 
         KOMPI_CHAR_DIAG_UUID,
         NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
 
+    gCharOtaCtrl = svc->createCharacteristic(
+        KOMPI_CHAR_OTA_CTRL_UUID,
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::NOTIFY);
+    gCharOtaCtrl->setCallbacks(&gOtaCtrlCallbacks);
+
+    gCharOtaData = svc->createCharacteristic(
+        KOMPI_CHAR_OTA_DATA_UUID,
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+    gCharOtaData->setCallbacks(&gOtaDataCallbacks);
+
     std::vector<uint8_t> emptyChunk = {0, 0, 1, '[', ']'};
     gCharTelemetry->setValue(emptyChunk.data(), emptyChunk.size());
     gCharConfig->setValue(buildConfigJson(initialCfg));
     gCharDevInfo->setValue("{}");
     std::vector<uint8_t> emptyDiag = {0, 0, 1, '{', '}'};
     gCharDiag->setValue(emptyDiag.data(), emptyDiag.size());
+    gCharOtaCtrl->setValue("{\"state\":\"idle\",\"fw\":\"" KOMPI_FW_VERSION "\"}");
 
     svc->start();
 }
 
 std::string BleGattPhone::buildConfigJson(const TrackerConfig& cfg) const {
     JsonDocument doc;
+    doc["fw"] = KOMPI_FW_VERSION;
     doc["role"] = (cfg.role == DeviceRole::MASTER) ? "MASTER" : "SLAVE";
     char netBuf[8];
     snprintf(netBuf, sizeof(netBuf), "%04X", cfg.netId);
@@ -157,6 +192,14 @@ void BleGattPhone::notifyDiagnosticsJson(const std::string& diagJson) {
     }
 }
 
+void BleGattPhone::notifyOtaStatus(const std::string& statusJson) {
+    if (!gCharOtaCtrl) return;
+    gCharOtaCtrl->setValue(statusJson);
+    if (phoneConnected_) {
+        gCharOtaCtrl->notify();
+    }
+}
+
 void BleGattPhone::onClientConnect(uint16_t mtu) {
     phoneConnected_ = true;
     mtu_ = (mtu >= 23) ? mtu : 23;
@@ -165,6 +208,9 @@ void BleGattPhone::onClientConnect(uint16_t mtu) {
 void BleGattPhone::onClientDisconnect() {
     phoneConnected_ = false;
     mtu_ = 23;
+    if (gOtaInstance) {
+        gOtaInstance->onClientDisconnect();
+    }
 }
 
 void BleGattPhone::updateNegotiatedMtu(uint16_t mtu) {

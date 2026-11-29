@@ -20,20 +20,35 @@ double e7ToDeg(int32_t e7) {
 void appendJsonNodeEntry(
     std::string& out,
     const char* idHex,
+    const char* fwVersion,
     double lat,
     double lon,
     uint8_t battery,
     uint64_t timestampMs) {
-    char buf[192];
-    int n = std::snprintf(
-        buf,
-        sizeof(buf),
-        "{\"v\":1,\"id\":\"%s\",\"lat\":%.6f,\"lon\":%.6f,\"battery\":%u,\"timestamp\":%" PRIu64 "}",
-        idHex,
-        lat,
-        lon,
-        static_cast<unsigned>(battery),
-        timestampMs);
+    char buf[240];
+    int n = 0;
+    if (fwVersion && fwVersion[0] != '\0') {
+        n = std::snprintf(
+            buf,
+            sizeof(buf),
+            "{\"v\":1,\"fw\":\"%s\",\"id\":\"%s\",\"lat\":%.6f,\"lon\":%.6f,\"battery\":%u,\"timestamp\":%" PRIu64 "}",
+            fwVersion,
+            idHex,
+            lat,
+            lon,
+            static_cast<unsigned>(battery),
+            timestampMs);
+    } else {
+        n = std::snprintf(
+            buf,
+            sizeof(buf),
+            "{\"v\":1,\"fw\":null,\"id\":\"%s\",\"lat\":%.6f,\"lon\":%.6f,\"battery\":%u,\"timestamp\":%" PRIu64 "}",
+            idHex,
+            lat,
+            lon,
+            static_cast<unsigned>(battery),
+            timestampMs);
+    }
     if (n > 0) {
         out.append(buf, static_cast<size_t>(n));
     }
@@ -455,7 +470,9 @@ EngineTickActions TrackerEngine::tick(
     return out;
 }
 
-void TrackerEngine::serializeFleetJson(std::string& outJson) const {
+void TrackerEngine::serializeFleetJson(
+    std::string& outJson,
+    const char* selfFwVersion) const {
     outJson.clear();
     outJson.push_back('[');
 
@@ -464,6 +481,7 @@ void TrackerEngine::serializeFleetJson(std::string& outJson) const {
         appendJsonNodeEntry(
             outJson,
             selfIdHex_,
+            (selfFwVersion && selfFwVersion[0] != '\0') ? selfFwVersion : KOMPI_FW_VERSION,
             lastSelfGps_.valid ? lastSelfGps_.lat : 0.0,
             lastSelfGps_.valid ? lastSelfGps_.lon : 0.0,
             lastSelfBattery_,
@@ -482,6 +500,7 @@ void TrackerEngine::serializeFleetJson(std::string& outJson) const {
         appendJsonNodeEntry(
             outJson,
             p.idHex,
+            nullptr,
             p.gpsValid ? e7ToDeg(p.latE7) : 0.0,
             p.gpsValid ? e7ToDeg(p.lonE7) : 0.0,
             p.battery,
@@ -498,11 +517,11 @@ void TrackerEngine::serializeDeviceInfoJson(
     const DiagnosticsCounters& c,
     std::string& outJson) const {
     PeerCounts counts = peerCounts();
-    char buf[512];
+    char buf[576];
     int n = std::snprintf(
         buf,
         sizeof(buf),
-        "{\"v\":1,\"id\":\"%s\",\"name\":\"%s\",\"role\":\"%s\",\"fw\":\"%s\","
+        "{\"v\":1,\"id\":\"%s\",\"name\":\"%s\",\"role\":\"%s\",\"fw\":\"%s\",\"mtu\":%u,"
         "\"battery\":%u,\"vbat_mv\":%u,\"gps_fix\":%s,\"sats\":%u,\"gps_bytes\":%lu,"
         "\"lora_mode\":\"%s\",\"lora_state\":\"%s\",\"lora_tx_ok\":%lu,\"lora_tx_fail\":%lu,"
         "\"lora_rx_ok\":%lu,\"lora_rx_crc\":%lu,\"lora_rssi\":%d,\"lora_snr\":%.1f,"
@@ -511,6 +530,7 @@ void TrackerEngine::serializeDeviceInfoJson(
         deviceName ? deviceName : "",
         (cfg_.role == DeviceRole::MASTER) ? "MASTER" : "SLAVE",
         fwVersion ? fwVersion : "",
+        static_cast<unsigned>(c.bleMtu),
         static_cast<unsigned>(c.batteryPct),
         static_cast<unsigned>(c.vbatMv),
         c.gps.valid ? "true" : "false",
@@ -535,17 +555,19 @@ void TrackerEngine::serializeDeviceInfoJson(
 void TrackerEngine::serializeDiagnosticsJson(
     uint32_t nowMs,
     const DiagnosticsCounters& c,
-    std::string& outJson) const {
+    std::string& outJson,
+    const char* fwVersion) const {
     outJson.clear();
-    char head[512];
+    char head[576];
     int hn = std::snprintf(
         head,
         sizeof(head),
-        "{\"v\":1,\"uptime_s\":%lu,\"heap_kb\":%lu,\"role\":\"%s\",\"lora_mode\":\"%s\","
+        "{\"v\":1,\"fw\":\"%s\",\"uptime_s\":%lu,\"heap_kb\":%lu,\"role\":\"%s\",\"lora_mode\":\"%s\","
         "\"lora_state\":\"%s\",\"gps\":{\"bytes\":%lu,\"fix\":%s,\"sats\":%u,\"crc_err\":%lu},"
         "\"ble\":{\"adv\":%lu,\"tx\":%lu,\"rx\":%lu,\"bad\":%lu},"
         "\"lora\":{\"tx_ok\":%lu,\"tx_fail\":%lu,\"last_tx_rc\":%d,\"rx_ok\":%lu,"
         "\"rx_crc\":%lu,\"rx_bad\":%lu,\"dio1\":%lu,\"rssi\":%d,\"snr\":%.1f},\"peers\":[",
+        (fwVersion && fwVersion[0] != '\0') ? fwVersion : KOMPI_FW_VERSION,
         static_cast<unsigned long>(c.uptimeS),
         static_cast<unsigned long>(c.freeHeapKb),
         (cfg_.role == DeviceRole::MASTER) ? "MASTER" : "SLAVE",

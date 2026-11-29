@@ -108,6 +108,7 @@ struct DiagnosticsCounters {
     uint32_t loraDio1        = 0;
     int16_t  loraLastRssi    = 0;
     float    loraLastSnr     = 0.0f;
+    uint16_t bleMtu          = 23;
 };
 
 class SeenCache {
@@ -156,7 +157,9 @@ public:
         uint32_t loraJitterMs = 0);
 
     /// Serialize self (when Master) + all non-stale peers into JSON array matching json-format.json.
-    void serializeFleetJson(std::string& outJson) const;
+    void serializeFleetJson(
+        std::string& outJson,
+        const char* selfFwVersion = KOMPI_FW_VERSION) const;
 
     /// Serialize compact device status JSON for BLE Device Info characteristic (7a1f0004-...).
     void serializeDeviceInfoJson(
@@ -169,7 +172,8 @@ public:
     void serializeDiagnosticsJson(
         uint32_t nowMs,
         const DiagnosticsCounters& c,
-        std::string& outJson) const;
+        std::string& outJson,
+        const char* fwVersion = KOMPI_FW_VERSION) const;
 
     PeerCounts peerCounts() const;
     const PeerEntry* peers() const { return peers_; }

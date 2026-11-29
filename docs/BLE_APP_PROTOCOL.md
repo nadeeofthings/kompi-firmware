@@ -40,6 +40,8 @@ During connectable advertising windows, the scan response includes Manufacturer 
 | **Config & Command** | `7a1f0003-4b4f-4d50-4900-000000000001` | `READ`, `WRITE`, `NOTIFY` | Read current config, write JSON command/config updates (e.g. role switch, fleet LoRa test), receive ACK/error notification. |
 | **Device Info & Status** | `7a1f0004-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Single-packet JSON snapshot of this node's own ID, role, GPS fix, battery, LoRa counters, and peer link counts. |
 | **Diagnostics Stream** | `7a1f0005-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Chunked (`[msg_id, chunk_idx, total_chunks]`) under-the-hood radio counters + per-peer BLE/LoRa link health table. |
+| **OTA Control** | `7a1f0006-4b4f-4d50-4900-000000000001` | `READ`, `WRITE`, `NOTIFY` | JSON OTA session commands (`start`, `commit`, `abort`) and progress/resend/error ACKs. |
+| **OTA Data** | `7a1f0007-4b4f-4d50-4900-000000000001` | `WRITE`, `WRITE_NR` | Binary firmware chunk frames (`[offset_le32 (4B)] + payload`). |
 
 ---
 
@@ -86,6 +88,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 [
   {
     "v": 1,
+    "fw": "0.1.0",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
@@ -94,6 +97,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
   },
   {
     "v": 1,
+    "fw": null,
     "id": "8A3F1C09E12B44D79011223344556677",
     "lat": -27.469771,
     "lon": 153.025124,
@@ -106,6 +110,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 | Field | Type | Description |
 |---|---|---|
 | `v` | integer | Schema version (`1`). |
+| `fw` | string \| null | Firmware semver string (`"0.1.0"`) for the connected Master; `null` for remote mesh peers (26-byte BLE/LoRa frames do not carry semver). |
 | `id` | string | 32 uppercase hex characters (`SHA-256(esp32_mac)[0..15]`). Stable per physical device across reboots and Master/Slave role changes. |
 | `lat` | number | Latitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
 | `lon` | number | Longitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
@@ -319,3 +324,46 @@ final class KompiTelemetryAssembler {
     }
 }
 ```
+
+
+---
+
+## 8. BLE OTA Firmware Update (`7a1f0006-...` & `7a1f0007-...`)
+
+Boards flashed with `v0.1.0`+ use the `default_16MB.csv` dual-OTA partition layout (`app0` / `app1`, 6.25 MB each) and pause BLE mesh scanning/advertising while flashing so BLE GATT throughput stays reliable.
+
+### `OTA Control` (`7a1f0006-...`, `READ` / `WRITE` / `NOTIFY`)
+Write UTF-8 JSON commands (must subscribe to `NOTIFY` first):
+
+- **Start session:**
+  ```json
+  {"cmd": "start", "size": 684320, "crc32": "A1B2C3D4"}
+  ```
+  Device prepares `Update.begin(size, U_FLASH)` on `loop()` and notifies:
+  ```json
+  {"state": "ready", "chunk_size": 480, "window": 8, "mtu": 517, "max_size": 6553600, "fw": "0.1.0"}
+  ```
+- **Commit after all bytes sent:**
+  ```json
+  {"cmd": "commit"}
+  ```
+  Device verifies total byte count and IEEE CRC-32, calls `Update.end(true)`, notifies `{"state":"done","received":684320,"crc32":"A1B2C3D4"}`, and reboots after ~450 ms.
+- **Abort:**
+  ```json
+  {"cmd": "abort"}
+  ```
+
+### `OTA Data` (`7a1f0007-...`, `WRITE` / `WRITE_NR`)
+Binary frames structured as:
+
+```text
+Bytes 0..3 (LE uint32)      Bytes 4..(N-1)
++-------------------------+----------------------------------+
+| byte_offset             | raw firmware .bin chunk          |
++-------------------------+----------------------------------+
+```
+
+Send in windows of `window` chunks (first `window - 1` via `writeValueWithoutResponse`, last chunk of each window via `writeValueWithResponse`) and wait for a `NOTIFY` on `7a1f0006-...`:
+- `{"state": "progress", "received": 3840, "total": 684320, "pct": 0}`
+- `{"state": "resend", "expected_offset": 3840}` — rewind sender offset to `expected_offset` and resend.
+- `{"state": "error", "code": "...", "detail": "..."}` — abort and retry cleanly.

@@ -26,7 +26,11 @@ public:
     void init(
         const char* shortSuffix,
         const TrackerConfig& cfg,
-        BleGattPhone* phoneGatt);
+        BleGattPhone* phoneGatt,
+        OtaManager* otaMgr = nullptr);
+
+    void setOtaMode(bool active);
+    bool isOtaMode() const { return otaMode_; }
 
     void updateAdvertisementMeta(
         DeviceRole role,
@@ -73,6 +77,7 @@ private:
     bool          inMeshBurst_    = false;
     uint32_t      burstEndMs_     = 0;
     bool          phoneAdvActive_ = false;
+    bool          otaMode_        = false;
     uint32_t      meshTxBursts_   = 0;
     uint32_t      meshRxValid_    = 0;
     uint32_t      meshRxInvalid_  = 0;

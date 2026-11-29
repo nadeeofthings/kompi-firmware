@@ -7,6 +7,7 @@
 
 #include "ble_chunker.h"
 #include "config.h"
+#include "ota_manager.h"
 #include "protocol.h"
 #include "tracker_engine.h"
 
@@ -371,6 +372,80 @@ void testForceLoraLoraOnlyAndControlBroadcast() {
     std::printf("[PASS] testForceLoraLoraOnlyAndControlBroadcast\n");
 }
 
+void testOtaProtocolAndFwVersionJson() {
+    // IEEE 802.3 CRC32 standard test vector ("123456789" -> 0xCBF43926)
+    const char* vec = "123456789";
+    uint32_t crc = kompi::otaCrc32Init();
+    crc = kompi::otaCrc32Update(crc, reinterpret_cast<const uint8_t*>(vec), 9);
+    crc = kompi::otaCrc32Final(crc);
+    assert(crc == 0xCBF43926UL);
+
+    // Chunk sizing across ATT MTUs
+    assert(kompi::otaComputeChunkSize(23) == 16);
+    assert(kompi::otaComputeChunkSize(185) == 176);
+    assert(kompi::otaComputeChunkSize(247) == 240);
+    assert(kompi::otaComputeChunkSize(517) == 480);
+
+    // Data frame parser validation
+    uint32_t off = 0;
+    const uint8_t* payload = nullptr;
+    size_t payloadLen = 0;
+    const uint8_t shortBuf[4] = {1, 2, 3, 4};
+    assert(!kompi::otaParseDataFrame(shortBuf, sizeof(shortBuf), off, payload, payloadLen));
+    assert(!kompi::otaParseDataFrame(nullptr, 10, off, payload, payloadLen));
+
+    uint8_t tooBig[4 + KOMPI_OTA_MAX_CHUNK_BYTES + 1] = {0};
+    assert(!kompi::otaParseDataFrame(tooBig, sizeof(tooBig), off, payload, payloadLen));
+
+    const uint8_t validBuf[7] = {0x40, 0x10, 0x02, 0x00, 0xAA, 0xBB, 0xCC};
+    assert(kompi::otaParseDataFrame(validBuf, sizeof(validBuf), off, payload, payloadLen));
+    assert(off == 0x00021040UL);
+    assert(payloadLen == 3);
+    assert(payload[0] == 0xAA && payload[1] == 0xBB && payload[2] == 0xCC);
+
+    // JSON firmware version & MTU fields
+    const uint8_t mMac[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    const uint8_t sMac[6] = {0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC};
+    kompi::TrackerConfig cfg{};
+    cfg.role = kompi::DeviceRole::MASTER;
+
+    kompi::TrackerEngine eng;
+    eng.init(mMac, cfg, 0);
+    kompi::GpsFix mFix{true, -27.470100, 153.025100, 1764240000000ULL, 9};
+    eng.tick(1000, mFix, 85);
+
+    kompi::MeshPacket sPkt{};
+    sPkt.magic_ver = kompi::PKT_MAGIC_TELEMETRY;
+    sPkt.setTtl(3);
+    sPkt.setFlags(false, true, false);
+    sPkt.seq = 5;
+    std::memcpy(sPkt.node_id, sMac, 6);
+    sPkt.lat_e7 = -274702000;
+    sPkt.lon_e7 = 1530252000;
+    sPkt.battery = 76;
+    sPkt.ts_sec = 1764240001;
+    sPkt.net_id = cfg.netId;
+    eng.onRxBlePacket(sPkt, -50, 1200);
+
+    std::string fleetJson;
+    eng.serializeFleetJson(fleetJson);
+    assert(fleetJson.find("\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
+    assert(fleetJson.find("\"fw\":null") != std::string::npos);
+
+    kompi::DiagnosticsCounters dc{};
+    dc.bleMtu = 517;
+    std::string devInfo;
+    eng.serializeDeviceInfoJson(KOMPI_FW_VERSION, "KOMPI-M-5566", dc, devInfo);
+    assert(devInfo.find("\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
+    assert(devInfo.find("\"mtu\":517") != std::string::npos);
+
+    std::string diagJson;
+    eng.serializeDiagnosticsJson(1500, dc, diagJson);
+    assert(diagJson.find("\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
+
+    std::printf("[PASS] testOtaProtocolAndFwVersionJson\n");
+}
+
 }  // namespace
 
 int main() {
@@ -380,6 +455,7 @@ int main() {
     testSlaveAndMultiMasterFailoverAndJson();
     testBleChunkingAndReassembly20Nodes();
     testForceLoraLoraOnlyAndControlBroadcast();
+    testOtaProtocolAndFwVersionJson();
     std::printf("ALL KOMPI CORE TESTS PASSED!\n");
     return 0;
 }

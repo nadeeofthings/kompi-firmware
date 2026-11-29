@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define KOMPI_FW_VERSION "1.0.0"
+#define KOMPI_FW_VERSION "0.1.0"
 
 // --- BLE GATT UUIDs (Kompi Custom Service) ---
 #define KOMPI_SERVICE_UUID           "7a1f0001-4b4f-4d50-4900-000000000001"
@@ -10,6 +10,13 @@
 #define KOMPI_CHAR_CONFIG_UUID       "7a1f0003-4b4f-4d50-4900-000000000001"
 #define KOMPI_CHAR_DEVINFO_UUID      "7a1f0004-4b4f-4d50-4900-000000000001"
 #define KOMPI_CHAR_DIAG_UUID         "7a1f0005-4b4f-4d50-4900-000000000001"
+#define KOMPI_CHAR_OTA_CTRL_UUID     "7a1f0006-4b4f-4d50-4900-000000000001"
+#define KOMPI_CHAR_OTA_DATA_UUID     "7a1f0007-4b4f-4d50-4900-000000000001"
+
+// --- BLE OTA Parameters ---
+#define KOMPI_OTA_WINDOW_CHUNKS      8U
+#define KOMPI_OTA_INACTIVITY_MS      30000UL
+#define KOMPI_OTA_MAX_CHUNK_BYTES    480U
 
 // --- BLE Mesh Manufacturer ID & Network Defaults ---
 #define KOMPI_COMPANY_ID             0x4B50  // 'K','P'

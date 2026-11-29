@@ -7,6 +7,8 @@
 
 namespace kompi {
 
+class OtaManager;
+
 struct PhoneConfigUpdate {
     bool           hasUpdate          = false;
     TrackerConfig  newConfig{};
@@ -23,7 +25,7 @@ struct PhoneConfigUpdate {
 class BleGattPhone {
 public:
     /// Attach Kompi GATT Service & Characteristics to an already-initialized NimBLEServer.
-    void init(void* nimbleServerPtr, const TrackerConfig& initialCfg);
+    void init(void* nimbleServerPtr, const TrackerConfig& initialCfg, OtaManager* otaMgr = nullptr);
 
     void updateConfigSnapshot(const TrackerConfig& cfg);
     void updateDeviceInfoSnapshot(const std::string& devInfoJson);
@@ -33,6 +35,9 @@ public:
 
     /// Push a full diagnostics JSON object to subscribed phone (chunked according to negotiated MTU).
     void notifyDiagnosticsJson(const std::string& diagJson);
+
+    /// Push an OTA control/progress JSON status string on 7a1f0006-...
+    void notifyOtaStatus(const std::string& statusJson);
 
     /// Pop any pending config/command write received from the phone BLE task.
     PhoneConfigUpdate consumePendingUpdate();

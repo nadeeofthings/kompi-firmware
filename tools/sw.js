@@ -1,4 +1,4 @@
-const CACHE_NAME = "kompi-pwa-v1";
+const CACHE_NAME = "kompi-pwa-v2";
 const CORE_ASSETS = [
   "./kompi-debugger.html",
   "./manifest.webmanifest",
@@ -32,6 +32,11 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
+
+  // Never serve cached firmware images or latest.json manifests
+  if (url.pathname.includes("/firmware/")) {
+    return;
+  }
 
   if (url.origin === self.location.origin) {
     event.respondWith(

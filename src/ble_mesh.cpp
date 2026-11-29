@@ -89,7 +89,8 @@ KompiScanCallbacks   gScanCb;
 void BleMeshManager::init(
     const char* shortSuffix,
     const TrackerConfig& cfg,
-    BleGattPhone* phoneGatt) {
+    BleGattPhone* phoneGatt,
+    OtaManager* otaMgr) {
     strncpy(shortSuffix_, shortSuffix, sizeof(shortSuffix_) - 1);
     shortSuffix_[sizeof(shortSuffix_) - 1] = '\0';
     phoneGatt_ = phoneGatt;
@@ -108,7 +109,7 @@ void BleMeshManager::init(
     server->advertiseOnDisconnect(false);
 
     if (phoneGatt_) {
-        phoneGatt_->init(server, cfg);
+        phoneGatt_->init(server, cfg, otaMgr);
     }
 
     // Start GATT server BEFORE starting GAP scan/advertising, because NimBLE's
@@ -213,7 +214,27 @@ void BleMeshManager::startMeshBurstAdvertising(const MeshPacket& pkt) {
     burstEndMs_ = millis() + KOMPI_BLE_MESH_TX_BURST_MS;
 }
 
+void BleMeshManager::setOtaMode(bool active) {
+    if (otaMode_ == active) return;
+    otaMode_ = active;
+    if (active) {
+        NimBLEDevice::getScan()->stop();
+        NimBLEDevice::getAdvertising()->stop();
+        for (size_t i = 0; i < TX_QUEUE_CAP; ++i) {
+            txQueue_[i].active = false;
+        }
+        inMeshBurst_ = false;
+        phoneAdvActive_ = false;
+        Serial.println("[BLE] Paused mesh scan/advertising for BLE OTA");
+    } else {
+        NimBLEScan* scan = NimBLEDevice::getScan();
+        scan->start(0, nullptr, false);
+        Serial.println("[BLE] Resumed mesh scan/advertising after BLE OTA");
+    }
+}
+
 void BleMeshManager::enqueueMeshTx(const MeshPacket& pkt, uint32_t delayMs) {
+    if (otaMode_) return;
     uint32_t readyAt = millis() + delayMs;
     for (size_t i = 0; i < TX_QUEUE_CAP; ++i) {
         if (!txQueue_[i].active) {
@@ -230,6 +251,7 @@ void BleMeshManager::enqueueMeshTx(const MeshPacket& pkt, uint32_t delayMs) {
 }
 
 void BleMeshManager::poll(uint32_t nowMs) {
+    if (otaMode_) return;
     bool phoneConnected = (phoneGatt_ && phoneGatt_->isPhoneConnected());
 
     if (inMeshBurst_) {

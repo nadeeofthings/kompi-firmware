@@ -4,6 +4,9 @@ on:
   push:
     branches: ["main"]
     paths:
+      - "src/**"
+      - "include/**"
+      - "platformio.ini"
       - "tools/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -24,14 +27,58 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Prepare static PWA site
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build ESP32-S3 firmware
+        run: pio run -e heltec_wifi_lora_32_v4
+
+      - name: Prepare static PWA site + firmware binary
         run: |
-          mkdir -p _site/icons
+          mkdir -p _site/icons _site/firmware
           cp tools/kompi-debugger.html _site/kompi-debugger.html
           cp tools/manifest.webmanifest _site/manifest.webmanifest
           cp tools/sw.js _site/sw.js
           cp tools/icons/*.png _site/icons/
+          cp .pio/build/heltec_wifi_lora_32_v4/firmware.bin _site/firmware/kompi-v4.3.bin
           touch _site/.nojekyll
+
+          python3 - <<'PY'
+          import datetime, hashlib, json, re, zlib
+          cfg = open("include/config.h", "r", encoding="utf-8").read()
+          m = re.search(r'#define\s+KOMPI_FW_VERSION\s+"([^"]+)"', cfg)
+          ver = m.group(1) if m else "0.0.0"
+          data = open("_site/firmware/kompi-v4.3.bin", "rb").read()
+          meta = {
+              "version": ver,
+              "board": "heltec_wifi_lora_32_v4.3",
+              "file": "./firmware/kompi-v4.3.bin",
+              "size": len(data),
+              "crc32": f"{zlib.crc32(data) & 0xFFFFFFFF:08X}",
+              "sha256": hashlib.sha256(data).hexdigest(),
+              "commit": "${{ github.sha }}"[:7],
+              "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+          }
+          with open("_site/firmware/latest.json", "w", encoding="utf-8") as f:
+              json.dump(meta, f, indent=2)
+          print(json.dumps(meta, indent=2))
+          PY
+
           cat <<'EOF' > _site/index.html
           <!DOCTYPE html>
           <html lang="en">

@@ -120,7 +120,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -DKOMPI_NATIVE_TEST \
   -o /tmp/kompi_tests && /tmp/kompi_tests
 ```
 
-### 3. Launch the Web Bluetooth Phone Debugger (Installable PWA)
+### 3. Launch the Web Bluetooth Phone Debugger & BLE OTA Updater (Installable PWA)
 
 **Option A — GitHub Pages (Recommended for phones & field use):**
 
@@ -139,9 +139,13 @@ Open `https://<your-lan-ip>:8443/kompi-debugger.html` and accept the self-signed
 
 From the debugger you can:
 - Connect to any `KOMPI-M-XXXX` or `KOMPI-S-XXXX` node
-- View live fleet positions on a map and raw reassembled JSON
+- View live fleet positions on a map and raw reassembled JSON (with firmware version `fw`)
 - Inspect under-the-hood counters (`Diagnostics Stream` — GPS bytes/CRC, BLE bursts/RX, LoRa TX/RX/DIO1/RSSI/SNR, per-peer link health)
 - Switch node roles (`MASTER` / `SLAVE`) and trigger fleet-wide `AUTO`, `FORCE_ON`, or `LORA_ONLY` tests
+- **Flash firmware wirelessly via BLE OTA** (`7a1f0006` / `7a1f0007`) — either click **Load Latest Online Firmware** (auto-built on GitHub Pages) or pick a local `firmware.bin`
+
+> [!IMPORTANT]
+> Flash `v0.1.0`+ **once over USB** first so the board picks up the `default_16MB.csv` dual-OTA partition table (`app0` / `app1`). After that, future firmware updates can be done wirelessly over BLE from your phone.
 
 ---
 
@@ -153,8 +157,10 @@ From the debugger you can:
 |---|---|---|---|
 | Telemetry Stream | `7a1f0002-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Chunked (`[msg_id, idx, total]`) UTF-8 JSON array of fleet devices |
 | Config & Command | `7a1f0003-4b4f-4d50-4900-000000000001` | `READ`, `WRITE`, `NOTIFY` | Read config, write JSON settings/commands (`role`, `broadcast_lora_mode`, `lora_tx_test`, etc.), receive ACK |
-| Device Info | `7a1f0004-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Single-packet local node status (`role`, `gps_fix`, `lora_state`, `vbat_mv`, peer counts) |
+| Device Info | `7a1f0004-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Single-packet local node status (`fw`, `role`, `gps_fix`, `lora_state`, `vbat_mv`, `mtu`, peer counts) |
 | Diagnostics Stream | `7a1f0005-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Chunked (`[msg_id, idx, total]`) RF counters and per-peer link breakdown |
+| OTA Control | `7a1f0006-4b4f-4d50-4900-000000000001` | `READ`, `WRITE`, `NOTIFY` | BLE OTA JSON handshake (`start`, `commit`, `abort`) & progress/resend/error ACKs |
+| OTA Data | `7a1f0007-4b4f-4d50-4900-000000000001` | `WRITE`, `WRITE_NR` | Binary firmware chunks (`[offset_le32] + payload`) |
 
 Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](json-format.json):
 
@@ -162,6 +168,7 @@ Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](js
 [
   {
     "v": 1,
+    "fw": "0.1.0",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,

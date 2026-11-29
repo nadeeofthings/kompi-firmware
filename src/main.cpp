@@ -10,6 +10,7 @@
 #include "display_ui.h"
 #include "gps_manager.h"
 #include "lora_manager.h"
+#include "ota_manager.h"
 #include "power_battery.h"
 #include "protocol.h"
 #include "storage.h"
@@ -25,15 +26,19 @@ kompi::BleGattPhone   gPhoneGatt;
 kompi::BleMeshManager gBleMesh;
 kompi::DisplayUi      gDisplay;
 kompi::TrackerEngine  gEngine;
+kompi::OtaManager     gOta;
 
 uint32_t gLastBatteryMs   = 0;
 uint32_t gLastOledMs      = 0;
 uint32_t gLastHeartbeatMs = 0;
 uint32_t gLastDiagPushMs  = 0;
+uint32_t gLastOtaBlinkMs  = 0;
 bool     gVerboseDebug    = true;
 bool     gPrevSlaveLora   = false;
 bool     gPrevMasterLora  = false;
 bool     gPrevPhoneConn   = false;
+bool     gPrevOtaActive   = false;
+bool     gOtaLedPhase     = false;
 String   gCliLine;
 
 kompi::DiagnosticsCounters collectDiagCounters(uint32_t nowMs) {
@@ -65,6 +70,7 @@ kompi::DiagnosticsCounters collectDiagCounters(uint32_t nowMs) {
     c.loraDio1 = loraSt.dio1Irqs;
     c.loraLastRssi = loraSt.lastRssi;
     c.loraLastSnr = loraSt.lastSnr;
+    c.bleMtu = gPhoneGatt.negotiatedMtu();
     return c;
 }
 
@@ -208,7 +214,13 @@ void runHardwareDiagnostics() {
 
     triggerLoraTxSelfTest();
     kompi::LoraStats loraSt = gLora.stats();
-    Serial.printf("[LORA]  SX1262+GC1109 init=%s txOk=%lu txFail=%lu lastTxRc=%d rxOk=%lu rxCrc=%lu rxBad=%lu dio1=%lu\n",
+#ifdef USE_KCT8103L_PA
+    const char* femName = "KCT8103L";
+#else
+    const char* femName = "GC1109";
+#endif
+    Serial.printf("[LORA]  SX1262+%s init=%s txOk=%lu txFail=%lu lastTxRc=%d rxOk=%lu rxCrc=%lu rxBad=%lu dio1=%lu\n",
+                  femName,
                   loraSt.initialized ? "OK" : "FAIL",
                   static_cast<unsigned long>(loraSt.txOk),
                   static_cast<unsigned long>(loraSt.txFail),
@@ -326,7 +338,10 @@ void setup() {
     gEngine.init(mac, cfg, nowMs);
 
     bool loraInitOk = gLora.init(cfg.loraFreqHz, cfg.loraTxPowerDbm);
-    gBleMesh.init(gEngine.selfShortSuffix(), cfg, &gPhoneGatt);
+    gOta.init([](const std::string& statusJson) {
+        gPhoneGatt.notifyOtaStatus(statusJson);
+    });
+    gBleMesh.init(gEngine.selfShortSuffix(), cfg, &gPhoneGatt, &gOta);
 
     pushInfoAndDiag(nowMs, false);
 
@@ -348,8 +363,42 @@ void setup() {
 void loop() {
     uint32_t nowMs = millis();
 
-    gGps.poll();
     handleSerialCli(nowMs);
+    gOta.poll(nowMs);
+
+    if (gOta.shouldReboot(nowMs)) {
+        Serial.println("[OTA] Rebooting into new firmware...");
+        delay(50);
+        ESP.restart();
+    }
+
+    bool otaActive = gOta.isActive();
+    if (otaActive != gPrevOtaActive) {
+        gPrevOtaActive = otaActive;
+        gBleMesh.setOtaMode(otaActive);
+        if (otaActive) {
+            gLora.setRxEnabled(false);
+            gPrevMasterLora = false;
+            gPrevSlaveLora = false;
+            gLastOtaBlinkMs = nowMs;
+            gOtaLedPhase = true;
+            digitalWrite(PIN_STATUS_LED, HIGH);
+        } else {
+            digitalWrite(PIN_STATUS_LED, LOW);
+        }
+    }
+
+    if (otaActive) {
+        if ((nowMs - gLastOtaBlinkMs) >= 150) {
+            gLastOtaBlinkMs = nowMs;
+            gOtaLedPhase = !gOtaLedPhase;
+            digitalWrite(PIN_STATUS_LED, gOtaLedPhase ? HIGH : LOW);
+        }
+        delay(1);
+        return;
+    }
+
+    gGps.poll();
 
     kompi::ButtonEvent btn = gDisplay.pollButton(nowMs);
     if (btn == kompi::ButtonEvent::SHORT_PRESS) {

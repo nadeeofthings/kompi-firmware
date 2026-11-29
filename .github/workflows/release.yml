@@ -1,0 +1,74 @@
+name: Build & Publish Kompi Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run native unit tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -DKOMPI_NATIVE_TEST \
+            -Iinclude -Isrc \
+            src/protocol.cpp src/ble_chunker.cpp src/tracker_engine.cpp src/ota_manager.cpp test/test_kompi_core.cpp \
+            -o /tmp/kompi_tests
+          /tmp/kompi_tests
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO & build firmware
+        run: |
+          pip install --upgrade platformio
+          pio run -e heltec_wifi_lora_32_v4
+
+      - name: Prepare release asset & notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ASSET="kompi-v4.3-${TAG}.bin"
+          cp .pio/build/heltec_wifi_lora_32_v4/firmware.bin "${ASSET}"
+          SHA256=$(sha256sum "${ASSET}" | awk '{print $1}')
+          CRC32=$(python3 -c "import zlib; print(f'{zlib.crc32(open(\"${ASSET}\",\"rb\").read())&0xFFFFFFFF:08X}')")
+          SIZE=$(wc -c < "${ASSET}")
+          cat <<EOF > RELEASE_NOTES.md
+          ## Kompi Firmware ${TAG} (Heltec WiFi LoRa 32 V4.3 / KCT8103L)
+
+          - **Asset:** \`${ASSET}\` (${SIZE} bytes)
+          - **CRC32 (BLE OTA):** \`${CRC32}\`
+          - **SHA-256:** \`${SHA256}\`
+
+          Flash over USB once with PlatformIO (to enable the 16 MB dual-OTA partition table), then update wirelessly via **BLE OTA** inside the Kompi Web Debugger PWA.
+          EOF
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "${TAG}" \
+            "kompi-v4.3-${TAG}.bin" \
+            --title "Kompi Firmware ${TAG}" \
+            --notes-file RELEASE_NOTES.md \
+            --generate-notes
