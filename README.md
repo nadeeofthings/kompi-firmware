@@ -178,7 +178,7 @@ Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](js
 [
   {
     "v": 1,
-    "fw": "0.1.1",
+    "fw": "0.1.2",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,

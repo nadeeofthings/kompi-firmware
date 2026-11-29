@@ -1,6 +1,7 @@
 #include "protocol.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace kompi {
@@ -164,7 +165,8 @@ bool decodeAndValidatePacket(const uint8_t* buf, size_t len, uint16_t expectedNe
     }
     if (buf[0] != PKT_MAGIC_TELEMETRY &&
         buf[0] != PKT_MAGIC_MASTER_BEACON &&
-        buf[0] != PKT_MAGIC_CONTROL) {
+        buf[0] != PKT_MAGIC_CONTROL &&
+        buf[0] != PKT_MAGIC_NODE_INFO) {
         return false;
     }
     uint16_t rxCrc = readU16LE(&buf[24]);
@@ -243,6 +245,32 @@ int8_t kct8103lTargetDbmToSx1262Power(int8_t targetDbm) {
     if (p > 22) p = 22;
     if (p < -9) p = -9;
     return static_cast<int8_t>(p);
+}
+
+uint32_t packFirmwareVersion(uint8_t major, uint8_t minor, uint8_t patch, uint8_t hwRev) {
+    return (static_cast<uint32_t>(major) << 24) |
+           (static_cast<uint32_t>(minor) << 16) |
+           (static_cast<uint32_t>(patch) << 8) |
+           static_cast<uint32_t>(hwRev);
+}
+
+void unpackFirmwareVersion(
+    uint32_t packed,
+    uint8_t& major,
+    uint8_t& minor,
+    uint8_t& patch,
+    uint8_t& hwRev) {
+    major = static_cast<uint8_t>((packed >> 24) & 0xFFU);
+    minor = static_cast<uint8_t>((packed >> 16) & 0xFFU);
+    patch = static_cast<uint8_t>((packed >> 8) & 0xFFU);
+    hwRev = static_cast<uint8_t>(packed & 0xFFU);
+}
+
+void formatFirmwareVersion(uint8_t major, uint8_t minor, uint8_t patch, char out16[16]) {
+    std::snprintf(out16, 16, "%u.%u.%u",
+                  static_cast<unsigned>(major),
+                  static_cast<unsigned>(minor),
+                  static_cast<unsigned>(patch));
 }
 
 }  // namespace kompi

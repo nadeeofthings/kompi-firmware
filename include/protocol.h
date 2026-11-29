@@ -8,6 +8,7 @@ namespace kompi {
 constexpr uint8_t PKT_MAGIC_TELEMETRY     = 0x11;
 constexpr uint8_t PKT_MAGIC_MASTER_BEACON = 0x12;
 constexpr uint8_t PKT_MAGIC_CONTROL       = 0x13;
+constexpr uint8_t PKT_MAGIC_NODE_INFO     = 0x14;
 
 constexpr uint8_t CTRL_CMD_SET_LORA_MODE  = 0x01;
 
@@ -71,5 +72,10 @@ int8_t gc1109TargetDbmToSx1262Power(int8_t targetDbm);
 
 /// Compute SX1262 SetTxParams dBm setting for Heltec WiFi LoRa 32 V4.3 KCT8103L FEM.
 int8_t kct8103lTargetDbmToSx1262Power(int8_t targetDbm);
+
+/// Pack/unpack semver + hardware revision into 32-bit PKT_MAGIC_NODE_INFO payload.
+uint32_t packFirmwareVersion(uint8_t major, uint8_t minor, uint8_t patch, uint8_t hwRev = 0);
+void unpackFirmwareVersion(uint32_t packed, uint8_t& major, uint8_t& minor, uint8_t& patch, uint8_t& hwRev);
+void formatFirmwareVersion(uint8_t major, uint8_t minor, uint8_t patch, char out16[16]);
 
 }  // namespace kompi

@@ -525,6 +525,14 @@ void loop() {
                           actions.bleSelfPkt.battery);
         }
     }
+    if (actions.sendBleNodeInfo) {
+        gBleMesh.enqueueMeshTx(actions.bleNodeInfoPkt, 200);
+        if (gVerboseDebug) {
+            Serial.printf("[BLE-TX] node_info seq=%u fw=%s\n",
+                          actions.bleNodeInfoPkt.seq,
+                          KOMPI_FW_VERSION);
+        }
+    }
 
     if (gEngine.config().role == kompi::DeviceRole::SLAVE) {
         gLora.setRxEnabled(false);
@@ -540,6 +548,14 @@ void loop() {
                               actions.loraSelfPkt.seq,
                               actions.loraSelfPkt.isGpsValid() ? 1 : 0,
                               actions.loraSelfPkt.battery,
+                              queued ? 1 : 0);
+            }
+        } else if (actions.sendLoraNodeInfo) {
+            bool queued = gLora.transmitPacket(actions.loraNodeInfoPkt);
+            if (gVerboseDebug) {
+                Serial.printf("[LORA-TX] node_info seq=%u fw=%s queued=%d\n",
+                              actions.loraNodeInfoPkt.seq,
+                              KOMPI_FW_VERSION,
                               queued ? 1 : 0);
             }
         }

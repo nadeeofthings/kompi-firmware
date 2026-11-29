@@ -110,7 +110,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 | Field | Type | Description |
 |---|---|---|
 | `v` | integer | Schema version (`1`). |
-| `fw` | string \| null | Firmware semver string (`"0.1.0"`) for the connected Master; `null` for remote mesh peers (26-byte BLE/LoRa frames do not carry semver). |
+| `fw` | string \| null | Firmware semver string (e.g. `"0.1.2"`). Populated for the connected Master and for `v0.1.2`+ peers once their `PKT_MAGIC_NODE_INFO` (`0x14`) mesh frame arrives; `null` for pre-`0.1.2` peers or before first info frame. |
 | `id` | string | 32 uppercase hex characters (`SHA-256(esp32_mac)[0..15]`). Stable per physical device across reboots and Master/Slave role changes. |
 | `lat` | number | Latitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
 | `lon` | number | Longitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |

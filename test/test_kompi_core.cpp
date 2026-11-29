@@ -536,6 +536,79 @@ void testStatusLedPatternsAndHysteresis() {
     std::printf("[PASS] testStatusLedPatternsAndHysteresis\n");
 }
 
+void testNodeInfoFwPropagation() {
+    // 1. Pack / unpack / decode wire roundtrip
+    uint32_t packed = kompi::packFirmwareVersion(0, 1, 2, 43);
+    uint8_t maj = 0, min = 0, pat = 0, hw = 0;
+    kompi::unpackFirmwareVersion(packed, maj, min, pat, hw);
+    assert(maj == 0 && min == 1 && pat == 2 && hw == 43);
+    char fwStr[16];
+    kompi::formatFirmwareVersion(maj, min, pat, fwStr);
+    assert(std::string(fwStr) == "0.1.2");
+
+    // 2. Full Master <-> Slave BLE + LoRa node-info propagation
+    const uint8_t mMac[6] = {0xAA, 0x11, 0x22, 0x33, 0x44, 0x55};
+    const uint8_t sMac[6] = {0xBB, 0x11, 0x22, 0x33, 0x44, 0x66};
+    kompi::TrackerConfig mCfg{}, sCfg{};
+    mCfg.role = kompi::DeviceRole::MASTER;
+    sCfg.role = kompi::DeviceRole::SLAVE;
+
+    kompi::TrackerEngine master, slave;
+    master.init(mMac, mCfg, 0);
+    slave.init(sMac, sCfg, 0);
+
+    kompi::GpsFix mFix{true, -26.722000, 153.062000, 1764240000000ULL, 9};
+    kompi::GpsFix sFix{true, -26.722500, 153.062500, 1764240000000ULL, 8};
+
+    // Slave sends telemetry at t=100ms, then node_info at t=1500ms
+    auto sTel = slave.tick(100, sFix, 91, 0);
+    assert(sTel.sendBleSelf);
+    master.onRxBlePacket(sTel.bleSelfPkt, -42, 120);
+
+    auto sInfo = slave.tick(1500, sFix, 91, 0);
+    assert(sInfo.sendBleNodeInfo);
+
+    uint8_t wire[kompi::MESH_PACKET_SIZE];
+    kompi::encodePacket(sInfo.bleNodeInfoPkt, wire);
+    kompi::MeshPacket decoded{};
+    assert(kompi::decodeAndValidatePacket(wire, sizeof(wire), mCfg.netId, decoded));
+    assert(decoded.magic_ver == kompi::PKT_MAGIC_NODE_INFO);
+
+    auto mInfoAct = master.onRxBlePacket(decoded, -44, 1550);
+    assert(mInfoAct.shouldRelay);
+    assert(mInfoAct.relayPkt.ttl() == KOMPI_MESH_MAX_TTL - 1);
+
+    master.tick(5100, mFix, 93, 0);
+    std::string fleetJson;
+    master.serializeFleetJson(fleetJson);
+    assert(fleetJson.find("\"fw\":\"null\"") == std::string::npos);
+    assert(fleetJson.find("\"fw\":null") == std::string::npos);
+    assert(fleetJson.find("-26.722500") != std::string::npos);
+
+    // Ensure both Master and Slave carry "fw":"0.1.2"
+    size_t firstFw = fleetJson.find("\"fw\":\"" KOMPI_FW_VERSION "\"");
+    assert(firstFw != std::string::npos);
+    size_t secondFw = fleetJson.find("\"fw\":\"" KOMPI_FW_VERSION "\"", firstFw + 1);
+    assert(secondFw != std::string::npos);
+
+    // Diagnostics JSON also reports peer fw
+    kompi::DiagnosticsCounters dc{};
+    std::string diagJson;
+    master.serializeDiagnosticsJson(5200, dc, diagJson);
+    assert(diagJson.find("\"id_short\":\"4466\",\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
+
+    // LoRa NODE_INFO path also works & relays to BLE with via_lora=1
+    kompi::MeshPacket loraInfo = decoded;
+    loraInfo.seq = 200;
+    loraInfo.setTtl(0);
+    auto mLoraAct = master.onRxLoraPacket(loraInfo, -65, 9.0f, 6000);
+    assert(mLoraAct.shouldRelay);
+    assert(mLoraAct.relayPkt.isViaLora());
+    assert(mLoraAct.relayPkt.ttl() == KOMPI_MESH_RELAY_TTL_LORA);
+
+    std::printf("[PASS] testNodeInfoFwPropagation\n");
+}
+
 }  // namespace
 
 int main() {
@@ -547,6 +620,7 @@ int main() {
     testForceLoraLoraOnlyAndControlBroadcast();
     testOtaProtocolAndFwVersionJson();
     testStatusLedPatternsAndHysteresis();
+    testNodeInfoFwPropagation();
     std::printf("ALL KOMPI CORE TESTS PASSED!\n");
     return 0;
 }

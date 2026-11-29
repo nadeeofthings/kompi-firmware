@@ -58,6 +58,8 @@ struct PeerEntry {
     uint32_t  lastLoraRxMs = 0;
     uint32_t  lastAnyRxMs  = 0;
     int16_t   lastRssi     = 0;
+    bool      hasFw        = false;
+    char      fwStr[16]    = {0};
     PeerState state        = PeerState::ACTIVE_BLE;
 };
 
@@ -71,9 +73,13 @@ struct RxAction {
 struct EngineTickActions {
     bool       sendBleSelf             = false;
     MeshPacket bleSelfPkt{};
+    bool       sendBleNodeInfo         = false;
+    MeshPacket bleNodeInfoPkt{};
     bool       slaveLoraFallbackActive = false;
     bool       sendLoraSelf            = false;
     MeshPacket loraSelfPkt{};
+    bool       sendLoraNodeInfo        = false;
+    MeshPacket loraNodeInfoPkt{};
     bool       masterWantLoraRx        = false;
     bool       sendPhoneSnapshot       = false;
 };
@@ -183,6 +189,7 @@ public:
 private:
     PeerEntry* findOrAllocPeer(const uint8_t mac[6], uint32_t nowMs);
     MeshPacket buildSelfPacket(bool viaLora, uint8_t ttl, const GpsFix& gps, uint8_t battery);
+    MeshPacket buildNodeInfoPacket(bool viaLora, uint8_t ttl, uint8_t battery);
 
     uint8_t       selfMac_[6]         = {0};
     char          selfIdHex_[33]      = {0};
@@ -204,6 +211,7 @@ private:
     uint32_t nextBleReportMs_     = 0;
     uint32_t nextLoraTxMs_        = 0;
     uint32_t nextPhoneSnapMs_     = 0;
+    uint32_t nextNodeInfoMs_      = 0;
     bool     slaveLoraActive_     = false;
 };
 

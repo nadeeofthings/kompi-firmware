@@ -64,6 +64,36 @@ const char* peerStateStr(PeerState st) {
     }
 }
 
+void applyNodeInfoToPeer(
+    PeerEntry* p,
+    const MeshPacket& pkt,
+    int16_t rssi,
+    bool directLoraRx,
+    uint32_t nowMs) {
+    if (!p) return;
+    uint8_t maj = 0, min = 0, pat = 0, hwRev = 0;
+    unpackFirmwareVersion(static_cast<uint32_t>(pkt.lat_e7), maj, min, pat, hwRev);
+    (void)hwRev;
+    formatFirmwareVersion(maj, min, pat, p->fwStr);
+    p->hasFw = true;
+    p->isMaster = pkt.isMaster();
+    p->battery = pkt.battery;
+    p->lastRssi = rssi;
+    p->lastAnyRxMs = nowMs;
+    if (directLoraRx || pkt.isViaLora()) {
+        p->lastLoraRxMs = nowMs;
+        bool recentDirectBle = !directLoraRx &&
+                               (p->lastBleRxMs > 0) &&
+                               ((nowMs - p->lastBleRxMs) <= KOMPI_MASTER_SLAVE_MISSING_MS);
+        if (!recentDirectBle || p->state != PeerState::ACTIVE_BLE) {
+            p->state = PeerState::ACTIVE_LORA;
+        }
+    } else {
+        p->lastBleRxMs = nowMs;
+        p->state = PeerState::ACTIVE_BLE;
+    }
+}
+
 }  // namespace
 
 const char* TrackerEngine::loraModeString(LoraModeConfig mode) {
@@ -132,6 +162,7 @@ void TrackerEngine::init(const uint8_t selfMac[6], const TrackerConfig& cfg, uin
     nextBleReportMs_ = nowMs;
     nextLoraTxMs_ = nowMs;
     nextPhoneSnapMs_ = nowMs + cfg_.reportIntervalMs;
+    nextNodeInfoMs_ = nowMs + 1500UL;
     slaveLoraActive_ = false;
 }
 
@@ -154,6 +185,7 @@ void TrackerEngine::setConfig(const TrackerConfig& cfg, uint32_t nowMs) {
         nextBleReportMs_ = nowMs;
         nextLoraTxMs_ = nowMs;
         nextPhoneSnapMs_ = nowMs;
+        nextNodeInfoMs_ = nowMs + 500UL;
     } else if (modeChanged) {
         if (cfg_.loraMode == LoraModeConfig::FORCE_ON || cfg_.loraMode == LoraModeConfig::LORA_ONLY) {
             nextLoraTxMs_ = nowMs;
@@ -214,6 +246,28 @@ MeshPacket TrackerEngine::buildSelfPacket(bool viaLora, uint8_t ttl, const GpsFi
     return pkt;
 }
 
+MeshPacket TrackerEngine::buildNodeInfoPacket(bool viaLora, uint8_t ttl, uint8_t battery) {
+#ifdef USE_KCT8103L_PA
+    constexpr uint8_t hwRev = 43;
+#else
+    constexpr uint8_t hwRev = 42;
+#endif
+    MeshPacket pkt{};
+    pkt.magic_ver = PKT_MAGIC_NODE_INFO;
+    pkt.setTtl(ttl);
+    pkt.setFlags(cfg_.role == DeviceRole::MASTER, false, viaLora);
+    pkt.seq = ++txSeq_;
+    std::memcpy(pkt.node_id, selfMac_, 6);
+    pkt.lat_e7 = static_cast<int32_t>(
+        packFirmwareVersion(KOMPI_FW_MAJOR, KOMPI_FW_MINOR, KOMPI_FW_PATCH, hwRev));
+    pkt.lon_e7 = 0;
+    pkt.battery = (battery > 100) ? 100 : battery;
+    pkt.ts_sec = 0;
+    pkt.net_id = cfg_.netId;
+    pkt.crc16 = 0;
+    return pkt;
+}
+
 MeshPacket TrackerEngine::buildControlPacket(uint8_t cmd, uint8_t arg, uint8_t ttl, uint32_t nowMs) {
     MeshPacket pkt{};
     pkt.magic_ver = PKT_MAGIC_CONTROL;
@@ -268,6 +322,23 @@ RxAction TrackerEngine::onRxBlePacket(const MeshPacket& pkt, int16_t rssi, uint3
             slaveLoraActive_) {
             slaveLoraActive_ = false;
         }
+    }
+
+    if (pkt.magic_ver == PKT_MAGIC_NODE_INFO) {
+        if (cfg_.role == DeviceRole::MASTER) {
+            bool ignoreForLoraOnly = (cfg_.loraMode == LoraModeConfig::LORA_ONLY) &&
+                                     !pkt.isMaster() && !pkt.isViaLora();
+            if (!ignoreForLoraOnly) {
+                PeerEntry* p = findOrAllocPeer(pkt.node_id, nowMs);
+                applyNodeInfoToPeer(p, pkt, rssi, false, nowMs);
+            }
+        }
+        if (pkt.ttl() > 0) {
+            action.shouldRelay = true;
+            action.relayPkt = pkt;
+            action.relayPkt.setTtl(static_cast<uint8_t>(pkt.ttl() - 1));
+        }
+        return action;
     }
 
     if (cfg_.role == DeviceRole::MASTER) {
@@ -344,6 +415,18 @@ RxAction TrackerEngine::onRxLoraPacket(const MeshPacket& pkt, int16_t rssi, floa
     bool alreadySeen = seenCache_.hasSeen(pkt.node_id, pkt.seq, nowMs);
     seenCache_.record(pkt.node_id, pkt.seq, nowMs);
 
+    if (pkt.magic_ver == PKT_MAGIC_NODE_INFO) {
+        PeerEntry* p = findOrAllocPeer(pkt.node_id, nowMs);
+        applyNodeInfoToPeer(p, pkt, rssi, true, nowMs);
+        if (!alreadySeen) {
+            action.shouldRelay = true;
+            action.relayPkt = pkt;
+            action.relayPkt.setFlags(pkt.isMaster(), false, true);
+            action.relayPkt.setTtl(KOMPI_MESH_RELAY_TTL_LORA);
+        }
+        return action;
+    }
+
     PeerEntry* p = findOrAllocPeer(pkt.node_id, nowMs);
     p->isMaster = pkt.isMaster();
     p->gpsValid = pkt.isGpsValid();
@@ -391,7 +474,7 @@ EngineTickActions TrackerEngine::tick(
         }
     }
 
-    // 2. Slave BLE-loss / Force-LoRa -> LoRa TX
+    // 2. Role-specific LoRa / fleet state
     if (cfg_.role == DeviceRole::SLAVE) {
         bool forceLora = (cfg_.loraMode == LoraModeConfig::FORCE_ON ||
                           cfg_.loraMode == LoraModeConfig::LORA_ONLY);
@@ -423,48 +506,67 @@ EngineTickActions TrackerEngine::tick(
         out.slaveLoraFallbackActive = slaveLoraActive_;
         out.masterWantLoraRx = false;
         out.sendPhoneSnapshot = false;
-        return out;
-    }
+    } else {
+        // Master peer state maintenance & LoRa RX demand
+        slaveLoraActive_ = false;
+        bool anyMissingOrLora = false;
 
-    // 3. Master peer state maintenance & LoRa RX demand
-    slaveLoraActive_ = false;
-    bool anyMissingOrLora = false;
+        for (size_t i = 0; i < KOMPI_MAX_FLEET_NODES; ++i) {
+            PeerEntry& p = peers_[i];
+            if (!p.active) continue;
 
-    for (size_t i = 0; i < KOMPI_MAX_FLEET_NODES; ++i) {
-        PeerEntry& p = peers_[i];
-        if (!p.active) continue;
+            if ((nowMs - p.lastAnyRxMs) > KOMPI_MASTER_PEER_OFFLINE_MS) {
+                p.state = PeerState::STALE_OFFLINE;
+                continue;
+            }
 
-        if ((nowMs - p.lastAnyRxMs) > KOMPI_MASTER_PEER_OFFLINE_MS) {
-            p.state = PeerState::STALE_OFFLINE;
-            continue;
-        }
-
-        if (p.state == PeerState::ACTIVE_LORA) {
-            if ((nowMs - p.lastLoraRxMs) > KOMPI_MASTER_SLAVE_MISSING_MS) {
-                if (p.lastBleRxMs == 0 || (nowMs - p.lastBleRxMs) > KOMPI_MASTER_SLAVE_MISSING_MS) {
+            if (p.state == PeerState::ACTIVE_LORA) {
+                if ((nowMs - p.lastLoraRxMs) > KOMPI_MASTER_SLAVE_MISSING_MS) {
+                    if (p.lastBleRxMs == 0 || (nowMs - p.lastBleRxMs) > KOMPI_MASTER_SLAVE_MISSING_MS) {
+                        p.state = PeerState::MISSING_BLE;
+                    } else {
+                        p.state = PeerState::ACTIVE_BLE;
+                    }
+                }
+            } else if (p.state == PeerState::ACTIVE_BLE) {
+                if (!p.isMaster && (nowMs - p.lastBleRxMs) > KOMPI_MASTER_SLAVE_MISSING_MS) {
                     p.state = PeerState::MISSING_BLE;
-                } else {
-                    p.state = PeerState::ACTIVE_BLE;
                 }
             }
-        } else if (p.state == PeerState::ACTIVE_BLE) {
-            if (!p.isMaster && (nowMs - p.lastBleRxMs) > KOMPI_MASTER_SLAVE_MISSING_MS) {
-                p.state = PeerState::MISSING_BLE;
+
+            if (!p.isMaster && (p.state == PeerState::MISSING_BLE || p.state == PeerState::ACTIVE_LORA)) {
+                anyMissingOrLora = true;
             }
         }
 
-        if (!p.isMaster && (p.state == PeerState::MISSING_BLE || p.state == PeerState::ACTIVE_LORA)) {
-            anyMissingOrLora = true;
+        bool masterForce = (cfg_.loraMode == LoraModeConfig::FORCE_ON ||
+                            cfg_.loraMode == LoraModeConfig::LORA_ONLY);
+        out.masterWantLoraRx = masterForce || anyMissingOrLora;
+
+        if (static_cast<int32_t>(nowMs - nextPhoneSnapMs_) >= 0) {
+            nextPhoneSnapMs_ = nowMs + cfg_.reportIntervalMs;
+            out.sendPhoneSnapshot = true;
         }
     }
 
-    bool masterForce = (cfg_.loraMode == LoraModeConfig::FORCE_ON ||
-                        cfg_.loraMode == LoraModeConfig::LORA_ONLY);
-    out.masterWantLoraRx = masterForce || anyMissingOrLora;
-
-    if (static_cast<int32_t>(nowMs - nextPhoneSnapMs_) >= 0) {
-        nextPhoneSnapMs_ = nowMs + cfg_.reportIntervalMs;
-        out.sendPhoneSnapshot = true;
+    // 3. Periodic node-info broadcast (carries firmware version over BLE + LoRa)
+    if (static_cast<int32_t>(nowMs - nextNodeInfoMs_) >= 0) {
+        if (out.sendLoraSelf && cfg_.role == DeviceRole::SLAVE && slaveLoraActive_) {
+            // Avoid two back-to-back LoRa TX requests on the same tick
+            nextNodeInfoMs_ = nowMs + 2500UL;
+        } else {
+            nextNodeInfoMs_ = nowMs + KOMPI_NODE_INFO_INTERVAL_MS;
+            if (allowBleSelf) {
+                out.sendBleNodeInfo = true;
+                out.bleNodeInfoPkt = buildNodeInfoPacket(false, KOMPI_MESH_MAX_TTL, lastSelfBattery_);
+                seenCache_.record(selfMac_, out.bleNodeInfoPkt.seq, nowMs);
+            }
+            if (cfg_.role == DeviceRole::SLAVE && slaveLoraActive_) {
+                out.sendLoraNodeInfo = true;
+                out.loraNodeInfoPkt = buildNodeInfoPacket(true, 0, lastSelfBattery_);
+                seenCache_.record(selfMac_, out.loraNodeInfoPkt.seq, nowMs);
+            }
+        }
     }
 
     return out;
@@ -500,7 +602,7 @@ void TrackerEngine::serializeFleetJson(
         appendJsonNodeEntry(
             outJson,
             p.idHex,
-            nullptr,
+            p.hasFw ? p.fwStr : nullptr,
             p.gpsValid ? e7ToDeg(p.latE7) : 0.0,
             p.gpsValid ? e7ToDeg(p.lonE7) : 0.0,
             p.battery,
@@ -604,14 +706,22 @@ void TrackerEngine::serializeDiagnosticsJson(
         int32_t bleAgeS = (p.lastBleRxMs > 0) ? static_cast<int32_t>((nowMs - p.lastBleRxMs) / 1000UL) : -1;
         int32_t loraAgeS = (p.lastLoraRxMs > 0) ? static_cast<int32_t>((nowMs - p.lastLoraRxMs) / 1000UL) : -1;
 
-        char pbuf[220];
+        char fwJson[28];
+        if (p.hasFw && p.fwStr[0] != '\0') {
+            std::snprintf(fwJson, sizeof(fwJson), "\"fw\":\"%s\"", p.fwStr);
+        } else {
+            std::snprintf(fwJson, sizeof(fwJson), "\"fw\":null");
+        }
+
+        char pbuf[256];
         int pn = std::snprintf(
             pbuf,
             sizeof(pbuf),
-            "{\"id_short\":\"%s\",\"state\":\"%s\",\"is_master\":%s,"
+            "{\"id_short\":\"%s\",%s,\"state\":\"%s\",\"is_master\":%s,"
             "\"ble_age_s\":%ld,\"lora_age_s\":%ld,\"rssi\":%d,\"fix\":%s,"
             "\"bat\":%u,\"lat\":%.6f,\"lon\":%.6f}",
             p.shortSuf,
+            fwJson,
             peerStateStr(p.state),
             p.isMaster ? "true" : "false",
             static_cast<long>(bleAgeS),
