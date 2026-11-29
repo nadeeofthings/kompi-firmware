@@ -176,6 +176,7 @@ public:
         const char* fwVersion = KOMPI_FW_VERSION) const;
 
     PeerCounts peerCounts() const;
+    bool isSlaveBleLinked(uint32_t nowMs) const;
     const PeerEntry* peers() const { return peers_; }
     size_t maxPeers() const { return KOMPI_MAX_FLEET_NODES; }
 

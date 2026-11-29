@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define KOMPI_FW_VERSION "0.1.0"
+#define KOMPI_FW_VERSION "0.1.1"
 
 // --- BLE GATT UUIDs (Kompi Custom Service) ---
 #define KOMPI_SERVICE_UUID           "7a1f0001-4b4f-4d50-4900-000000000001"
@@ -63,7 +63,11 @@
 // --- GPS UART ---
 #define KOMPI_GPS_BAUD                   9600
 
-// --- UI / Button ---
+// --- UI / Button / Status LED ---
 #define KOMPI_BTN_LONG_PRESS_MS          3000UL
 #define KOMPI_OLED_UPDATE_MS             500UL
 #define KOMPI_BATTERY_SAMPLE_MS          5000UL
+#define KOMPI_LOW_BAT_ON_PCT             20U
+#define KOMPI_LOW_BAT_OFF_PCT            25U
+#define KOMPI_LED_CYCLE_MS               3000UL
+#define KOMPI_LED_OTA_HALF_PERIOD_MS     150UL

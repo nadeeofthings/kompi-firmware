@@ -9,6 +9,7 @@
 #include "config.h"
 #include "ota_manager.h"
 #include "protocol.h"
+#include "status_led.h"
 #include "tracker_engine.h"
 
 namespace {
@@ -446,6 +447,95 @@ void testOtaProtocolAndFwVersionJson() {
     std::printf("[PASS] testOtaProtocolAndFwVersionJson\n");
 }
 
+void testStatusLedPatternsAndHysteresis() {
+    kompi::StatusLed led;
+
+    // Unsampled VBAT (0 mV) must not trigger low-battery latch
+    led.updateBattery(0, 0);
+    assert(!led.isLowBattery());
+
+    // Normal battery hysteresis: ON <= 20%, OFF >= 25%
+    led.updateBattery(21, 3600);
+    assert(!led.isLowBattery());
+    led.updateBattery(20, 3550);
+    assert(led.isLowBattery());
+    led.updateBattery(24, 3620);
+    assert(led.isLowBattery());
+    led.updateBattery(25, 3680);
+    assert(!led.isLowBattery());
+
+    // BLE_ACTIVE: 120 ms blip in 3000 ms cycle
+    assert(led.evaluate(0, kompi::LedLinkState::BLE_ACTIVE, false));
+    assert(led.evaluate(119, kompi::LedLinkState::BLE_ACTIVE, false));
+    assert(!led.evaluate(120, kompi::LedLinkState::BLE_ACTIVE, false));
+    assert(!led.evaluate(1720, kompi::LedLinkState::BLE_ACTIVE, false));
+    assert(led.evaluate(3050, kompi::LedLinkState::BLE_ACTIVE, false));
+
+    // LORA_ACTIVE: 2 medium blinks (0..180, 330..510)
+    assert(led.evaluate(0, kompi::LedLinkState::LORA_ACTIVE, false));
+    assert(led.evaluate(179, kompi::LedLinkState::LORA_ACTIVE, false));
+    assert(!led.evaluate(180, kompi::LedLinkState::LORA_ACTIVE, false));
+    assert(!led.evaluate(329, kompi::LedLinkState::LORA_ACTIVE, false));
+    assert(led.evaluate(330, kompi::LedLinkState::LORA_ACTIVE, false));
+    assert(led.evaluate(509, kompi::LedLinkState::LORA_ACTIVE, false));
+    assert(!led.evaluate(510, kompi::LedLinkState::LORA_ACTIVE, false));
+
+    // NO_SIGNAL: 1000 ms long pulse (0..1000)
+    assert(led.evaluate(0, kompi::LedLinkState::NO_SIGNAL, false));
+    assert(led.evaluate(999, kompi::LedLinkState::NO_SIGNAL, false));
+    assert(!led.evaluate(1000, kompi::LedLinkState::NO_SIGNAL, false));
+    assert(!led.evaluate(1720, kompi::LedLinkState::NO_SIGNAL, false));
+
+    // Low-battery overlay: triple-flicker at [1700..1750, 1820..1870, 1940..1990]
+    led.updateBattery(18, 3500);
+    assert(led.isLowBattery());
+    for (kompi::LedLinkState st : {
+             kompi::LedLinkState::BLE_ACTIVE,
+             kompi::LedLinkState::LORA_ACTIVE,
+             kompi::LedLinkState::NO_SIGNAL}) {
+        assert(!led.evaluate(1699, st, false));
+        assert(led.evaluate(1700, st, false));
+        assert(led.evaluate(1749, st, false));
+        assert(!led.evaluate(1750, st, false));
+        assert(led.evaluate(1820, st, false));
+        assert(!led.evaluate(1870, st, false));
+        assert(led.evaluate(1940, st, false));
+        assert(!led.evaluate(1990, st, false));
+    }
+    // Verify BLE blip still stays clean in first half while low-battery is active
+    assert(led.evaluate(50, kompi::LedLinkState::BLE_ACTIVE, false));
+    assert(!led.evaluate(250, kompi::LedLinkState::BLE_ACTIVE, false));
+
+    // OTA mode overrides link/battery patterns (150 ms half-period)
+    assert(led.evaluate(0, kompi::LedLinkState::NO_SIGNAL, true));
+    assert(!led.evaluate(150, kompi::LedLinkState::NO_SIGNAL, true));
+    assert(led.evaluate(300, kompi::LedLinkState::BLE_ACTIVE, true));
+    assert(!led.evaluate(1720, kompi::LedLinkState::NO_SIGNAL, true));
+
+    // Verify TrackerEngine::isSlaveBleLinked
+    const uint8_t mMac[6] = {0xAA, 0x00, 0x00, 0x00, 0x00, 0x01};
+    const uint8_t sMac[6] = {0xBB, 0x00, 0x00, 0x00, 0x00, 0x02};
+    kompi::TrackerConfig sCfg{};
+    sCfg.role = kompi::DeviceRole::SLAVE;
+    kompi::TrackerEngine slave;
+    slave.init(sMac, sCfg, 0);
+    assert(!slave.isSlaveBleLinked(1000));
+
+    kompi::MeshPacket mPkt{};
+    mPkt.magic_ver = kompi::PKT_MAGIC_MASTER_BEACON;
+    mPkt.setTtl(4);
+    mPkt.setFlags(true, true, false);
+    mPkt.seq = 1;
+    std::memcpy(mPkt.node_id, mMac, 6);
+    mPkt.net_id = sCfg.netId;
+    slave.onRxBlePacket(mPkt, -45, 5000);
+    assert(slave.isSlaveBleLinked(5000));
+    assert(slave.isSlaveBleLinked(5000 + KOMPI_SLAVE_BLE_LOST_MS));
+    assert(!slave.isSlaveBleLinked(5000 + KOMPI_SLAVE_BLE_LOST_MS + 1));
+
+    std::printf("[PASS] testStatusLedPatternsAndHysteresis\n");
+}
+
 }  // namespace
 
 int main() {
@@ -456,6 +546,7 @@ int main() {
     testBleChunkingAndReassembly20Nodes();
     testForceLoraLoraOnlyAndControlBroadcast();
     testOtaProtocolAndFwVersionJson();
+    testStatusLedPatternsAndHysteresis();
     std::printf("ALL KOMPI CORE TESTS PASSED!\n");
     return 0;
 }

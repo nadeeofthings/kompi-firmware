@@ -68,8 +68,18 @@ flowchart LR
 | **NEO-6M GPS** | `RX` / `TX` (`UART1`) | `39` / `38` | `9600` baud (`ESP32 RX <- GPS TX`, `ESP32 TX -> GPS RX`) |
 | **GNSS Power / Ctrl** | `VGNSS_Ctrl` / `WAKEUP` / `PPS` / `RST` | `34` / `40` / `41` / `42` | `GPIO34` active LOW P-MOSFET |
 | **Battery ADC** | `ADC_Ctrl` / `VBAT_Read` | `37` / `1` | `GPIO37` HIGH enables divider (`390k / 100k`, `VBAT = VADC * 4.9`) |
-| **Button & LED** | `USER_BTN` (`PRG`) / `STATUS_LED` | `0` / `35` | Hold `GPIO0` 3 s to toggle `SLAVE`/`MASTER`; White LED ON = LoRa active |
+| **Button & LED** | `USER_BTN` (`PRG`) / `STATUS_LED` | `0` / `35` | Hold `GPIO0` 3 s to toggle `SLAVE`/`MASTER`; White LED encodes BLE / LoRa / No Signal + Low Battery (see below) |
 | **OLED (Optional)** | `SDA` / `SCL` / `RST` / `VEXT` | `17` / `18` / `21` / `36` | Auto-probed on I2C `0x3C`; skipped cleanly on headless boards |
+
+### Status LED Patterns (`GPIO35`, White LED — 3.0 s Cycle)
+
+| State | Pattern in 3.0 s Cycle | Timing |
+|---|---|---|
+| **BLE Active** | `•              ` *(1 short blip)* | `120 ms` ON |
+| **LoRa Active** | `• •            ` *(2 medium blinks)* | `180 ms` ON, `150 ms` OFF, `180 ms` ON |
+| **No Signal** | `▬▬▬▬▬          ` *(1 long pulse)* | `1000 ms` ON |
+| **+ Low Battery overlay** (`≤ 20%`, clears `≥ 25%`) | `...      •••   ` *(added at `1.7 s` in any state above)* | `50 ms` ON / `70 ms` OFF × 3 |
+| **BLE OTA Flashing** | `• • • • • • • •` *(continuous rapid blink)* | `150 ms` ON / `150 ms` OFF |
 
 ---
 
@@ -168,7 +178,7 @@ Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](js
 [
   {
     "v": 1,
-    "fw": "0.1.0",
+    "fw": "0.1.1",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,

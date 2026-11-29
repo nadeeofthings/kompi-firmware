@@ -655,4 +655,8 @@ PeerCounts TrackerEngine::peerCounts() const {
     return c;
 }
 
+bool TrackerEngine::isSlaveBleLinked(uint32_t nowMs) const {
+    return hasHeardMaster_ && ((nowMs - lastMasterBleSeenMs_) <= KOMPI_SLAVE_BLE_LOST_MS);
+}
+
 }  // namespace kompi

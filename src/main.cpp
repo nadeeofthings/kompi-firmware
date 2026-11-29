@@ -13,6 +13,7 @@
 #include "ota_manager.h"
 #include "power_battery.h"
 #include "protocol.h"
+#include "status_led.h"
 #include "storage.h"
 #include "tracker_engine.h"
 
@@ -27,18 +28,17 @@ kompi::BleMeshManager gBleMesh;
 kompi::DisplayUi      gDisplay;
 kompi::TrackerEngine  gEngine;
 kompi::OtaManager     gOta;
+kompi::StatusLed      gStatusLed;
 
 uint32_t gLastBatteryMs   = 0;
 uint32_t gLastOledMs      = 0;
 uint32_t gLastHeartbeatMs = 0;
 uint32_t gLastDiagPushMs  = 0;
-uint32_t gLastOtaBlinkMs  = 0;
 bool     gVerboseDebug    = true;
 bool     gPrevSlaveLora   = false;
 bool     gPrevMasterLora  = false;
 bool     gPrevPhoneConn   = false;
 bool     gPrevOtaActive   = false;
-bool     gOtaLedPhase     = false;
 String   gCliLine;
 
 kompi::DiagnosticsCounters collectDiagCounters(uint32_t nowMs) {
@@ -327,6 +327,8 @@ void setup() {
     Serial.println("\n=== Kompi WiFi LoRa 32 V4 Firmware v" KOMPI_FW_VERSION " ===");
 
     gPower.init();
+    kompi::BatteryStatus bootBat = gPower.lastBattery();
+    gStatusLed.updateBattery(bootBat.percent, bootBat.vbatMv);
     gGps.init();
     gDisplay.init();
 
@@ -349,9 +351,6 @@ void setup() {
                 gLora.setRxEnabled(false);
                 gPrevMasterLora = false;
                 gPrevSlaveLora = false;
-                digitalWrite(PIN_STATUS_LED, HIGH);
-            } else {
-                digitalWrite(PIN_STATUS_LED, LOW);
             }
         });
     gBleMesh.init(gEngine.selfShortSuffix(), cfg, &gPhoneGatt, &gOta);
@@ -367,8 +366,8 @@ void setup() {
                   ESP.getFlashChipSize() / (1024U * 1024U),
                   ESP.getPsramSize() / 1024U,
                   gDisplay.isDetected() ? "OK" : "NONE",
-                  gPower.lastBattery().vbatMv,
-                  gPower.lastBattery().percent,
+                  bootBat.vbatMv,
+                  bootBat.percent,
                   loraInitOk ? "OK" : "FAIL");
     Serial.println("[BOOT] Type 'help' or 'diag' for full hardware diagnostics.");
 }
@@ -393,20 +392,13 @@ void loop() {
             gLora.setRxEnabled(false);
             gPrevMasterLora = false;
             gPrevSlaveLora = false;
-            gLastOtaBlinkMs = nowMs;
-            gOtaLedPhase = true;
-            digitalWrite(PIN_STATUS_LED, HIGH);
-        } else {
-            digitalWrite(PIN_STATUS_LED, LOW);
         }
     }
 
     if (otaActive) {
-        if ((nowMs - gLastOtaBlinkMs) >= 150) {
-            gLastOtaBlinkMs = nowMs;
-            gOtaLedPhase = !gOtaLedPhase;
-            digitalWrite(PIN_STATUS_LED, gOtaLedPhase ? HIGH : LOW);
-        }
+        digitalWrite(
+            PIN_STATUS_LED,
+            gStatusLed.evaluate(nowMs, kompi::LedLinkState::NO_SIGNAL, true) ? HIGH : LOW);
         delay(1);
         return;
     }
@@ -466,7 +458,8 @@ void loop() {
 
     if ((nowMs - gLastBatteryMs) >= KOMPI_BATTERY_SAMPLE_MS) {
         gLastBatteryMs = nowMs;
-        gPower.sampleBattery();
+        kompi::BatteryStatus sampled = gPower.sampleBattery();
+        gStatusLed.updateBattery(sampled.percent, sampled.vbatMv);
     }
 
     kompi::BleRxItem bleItem;
@@ -550,7 +543,6 @@ void loop() {
                               queued ? 1 : 0);
             }
         }
-        digitalWrite(PIN_STATUS_LED, actions.slaveLoraFallbackActive ? HIGH : LOW);
     } else {
         if (actions.masterWantLoraRx != gPrevMasterLora) {
             gPrevMasterLora = actions.masterWantLoraRx;
@@ -558,7 +550,6 @@ void loop() {
                           actions.masterWantLoraRx ? "ENABLED" : "DISABLED (FEM sleep)");
         }
         gLora.setRxEnabled(actions.masterWantLoraRx);
-        digitalWrite(PIN_STATUS_LED, actions.masterWantLoraRx ? HIGH : LOW);
 
         if (actions.sendPhoneSnapshot) {
             std::string fleetJson;
@@ -570,6 +561,22 @@ void loop() {
             }
         }
     }
+
+    kompi::LedLinkState ledLink = kompi::LedLinkState::NO_SIGNAL;
+    if (gEngine.config().role == kompi::DeviceRole::SLAVE) {
+        if (actions.slaveLoraFallbackActive) {
+            ledLink = kompi::LedLinkState::LORA_ACTIVE;
+        } else if (gEngine.isSlaveBleLinked(nowMs) || phoneConn) {
+            ledLink = kompi::LedLinkState::BLE_ACTIVE;
+        }
+    } else {
+        if (actions.masterWantLoraRx) {
+            ledLink = kompi::LedLinkState::LORA_ACTIVE;
+        } else if (gEngine.peerCounts().bleActive > 0 || phoneConn) {
+            ledLink = kompi::LedLinkState::BLE_ACTIVE;
+        }
+    }
+    digitalWrite(PIN_STATUS_LED, gStatusLed.evaluate(nowMs, ledLink, false) ? HIGH : LOW);
 
     gBleMesh.poll(nowMs);
 

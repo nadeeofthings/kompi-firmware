@@ -19,7 +19,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -DKOMPI_NATIVE_TEST \
             -Iinclude -Isrc \
-            src/protocol.cpp src/ble_chunker.cpp src/tracker_engine.cpp src/ota_manager.cpp test/test_kompi_core.cpp \
+            src/protocol.cpp src/ble_chunker.cpp src/tracker_engine.cpp src/ota_manager.cpp src/status_led.cpp test/test_kompi_core.cpp \
             -o /tmp/kompi_tests
           /tmp/kompi_tests
 
