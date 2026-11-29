@@ -78,8 +78,9 @@ bool parseHexCrc32(const char* hexStr, uint32_t& outCrc) {
 }
 }  // namespace
 
-void OtaManager::init(NotifyFn notifyFn) {
+void OtaManager::init(NotifyFn notifyFn, StateFn stateFn) {
     notifyFn_ = notifyFn;
+    stateFn_ = stateFn;
     resetSession(false);
 }
 
@@ -112,6 +113,7 @@ void OtaManager::clearRing() {
 }
 
 void OtaManager::resetSession(bool abortFlashUpdate) {
+    bool wasActive = active_;
     if (abortFlashUpdate && active_) {
         Update.abort();
     }
@@ -121,9 +123,13 @@ void OtaManager::resetSession(bool abortFlashUpdate) {
     receivedBytes_ = 0;
     crcRunning_ = otaCrc32Init();
     chunksSinceAck_ = 0;
+    lastPctLog_ = 255;
     lastActivityMs_ = 0;
     lastResendMs_ = 0;
     clearRing();
+    if (wasActive && stateFn_) {
+        stateFn_(false);
+    }
 }
 
 void OtaManager::onControlWrite(const std::string& rawJson, uint16_t currentMtu) {
@@ -155,6 +161,8 @@ void OtaManager::onControlWrite(const std::string& rawJson, uint16_t currentMtu)
         pendingCmd_ = CtrlCmd::COMMIT;
     } else if (cmdStr == "abort") {
         pendingCmd_ = CtrlCmd::ABORT;
+    } else if (cmdStr == "status") {
+        pendingCmd_ = CtrlCmd::STATUS;
     } else {
         pendingParseErr_ = true;
     }
@@ -238,18 +246,25 @@ void OtaManager::poll(uint32_t nowMs) {
         }
         rebootPending_ = false;
 
+        // Pause BLE mesh scan/advertising and LoRa RX BEFORE flash operations / ready ACK
+        if (stateFn_) {
+            stateFn_(true);
+        }
+
         const esp_partition_t* nextPart = esp_ota_get_next_update_partition(nullptr);
         uint32_t maxSlotSize = nextPart ? static_cast<uint32_t>(nextPart->size) : 0;
         if (maxSlotSize == 0 || cmdSize == 0 || cmdSize > maxSlotSize) {
             Serial.printf("[OTA] Invalid image size %lu (slot max %lu)\n",
                           static_cast<unsigned long>(cmdSize),
                           static_cast<unsigned long>(maxSlotSize));
+            if (stateFn_) stateFn_(false);
             notifyError("size_out_of_range");
             return;
         }
 
         if (!Update.begin(cmdSize, U_FLASH)) {
             Serial.printf("[OTA] Update.begin failed: %s\n", Update.errorString());
+            if (stateFn_) stateFn_(false);
             notifyError("begin_failed", Update.errorString());
             return;
         }
@@ -261,6 +276,7 @@ void OtaManager::poll(uint32_t nowMs) {
         crcRunning_ = otaCrc32Init();
         chunkSize_ = otaComputeChunkSize(cmdMtu);
         chunksSinceAck_ = 0;
+        lastPctLog_ = 0;
         lastActivityMs_ = nowMs;
         lastResendMs_ = 0;
 
@@ -298,7 +314,7 @@ void OtaManager::poll(uint32_t nowMs) {
         clearRing();
         chunksSinceAck_ = 0;
         lastActivityMs_ = nowMs;
-        if (lastResendMs_ == 0 || (nowMs - lastResendMs_) >= 150) {
+        if (lastResendMs_ == 0 || (nowMs - lastResendMs_) >= 50) {
             lastResendMs_ = nowMs;
             JsonDocument doc;
             doc["state"] = "resend";
@@ -306,6 +322,9 @@ void OtaManager::poll(uint32_t nowMs) {
             std::string out;
             serializeJson(doc, out);
             notifyJson(out);
+            Serial.printf("[OTA] Resend requested at %lu (%s)\n",
+                          static_cast<unsigned long>(receivedBytes_),
+                          overflow ? "ring_overflow" : "bad_frame");
         }
     }
 
@@ -328,7 +347,7 @@ void OtaManager::poll(uint32_t nowMs) {
         if (slot.offset != receivedBytes_) {
             clearRing();
             chunksSinceAck_ = 0;
-            if (lastResendMs_ == 0 || (nowMs - lastResendMs_) >= 150) {
+            if (lastResendMs_ == 0 || (nowMs - lastResendMs_) >= 50) {
                 lastResendMs_ = nowMs;
                 JsonDocument doc;
                 doc["state"] = "resend";
@@ -336,6 +355,9 @@ void OtaManager::poll(uint32_t nowMs) {
                 std::string out;
                 serializeJson(doc, out);
                 notifyJson(out);
+                Serial.printf("[OTA] Offset mismatch got=%lu exp=%lu -> resend\n",
+                              static_cast<unsigned long>(slot.offset),
+                              static_cast<unsigned long>(receivedBytes_));
             }
             break;
         }
@@ -363,6 +385,13 @@ void OtaManager::poll(uint32_t nowMs) {
         if (chunksSinceAck_ >= KOMPI_OTA_WINDOW_CHUNKS || receivedBytes_ == totalSize_) {
             chunksSinceAck_ = 0;
             uint8_t pct = static_cast<uint8_t>((static_cast<uint64_t>(receivedBytes_) * 100ULL) / totalSize_);
+            if (pct >= lastPctLog_ + 25 || pct == 100) {
+                lastPctLog_ = pct;
+                Serial.printf("[OTA] Progress: %u%% (%lu/%lu B)\n",
+                              static_cast<unsigned>(pct),
+                              static_cast<unsigned long>(receivedBytes_),
+                              static_cast<unsigned long>(totalSize_));
+            }
             JsonDocument doc;
             doc["state"] = "progress";
             doc["received"] = receivedBytes_;
@@ -372,6 +401,28 @@ void OtaManager::poll(uint32_t nowMs) {
             serializeJson(doc, out);
             notifyJson(out);
         }
+    }
+
+    if (cmd == CtrlCmd::STATUS) {
+        JsonDocument doc;
+        if (active_ && totalSize_ > 0) {
+            lastActivityMs_ = nowMs;
+            uint8_t pct = static_cast<uint8_t>((static_cast<uint64_t>(receivedBytes_) * 100ULL) / totalSize_);
+            doc["state"] = "progress";
+            doc["received"] = receivedBytes_;
+            doc["total"] = totalSize_;
+            doc["pct"] = pct;
+            Serial.printf("[OTA] Status query: %u%% (%lu/%lu B)\n",
+                          static_cast<unsigned>(pct),
+                          static_cast<unsigned long>(receivedBytes_),
+                          static_cast<unsigned long>(totalSize_));
+        } else {
+            doc["state"] = "idle";
+            doc["fw"] = KOMPI_FW_VERSION;
+        }
+        std::string out;
+        serializeJson(doc, out);
+        notifyJson(out);
     }
 
     if (cmd == CtrlCmd::COMMIT) {

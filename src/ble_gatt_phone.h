@@ -28,7 +28,7 @@ public:
     void init(void* nimbleServerPtr, const TrackerConfig& initialCfg, OtaManager* otaMgr = nullptr);
 
     void updateConfigSnapshot(const TrackerConfig& cfg);
-    void updateDeviceInfoSnapshot(const std::string& devInfoJson);
+    void updateDeviceInfoSnapshot(const std::string& devInfoJson, bool notifyNow = true);
 
     /// Push a full fleet JSON array to subscribed phone (chunked according to negotiated MTU).
     void notifyTelemetryJson(const std::string& jsonArray);

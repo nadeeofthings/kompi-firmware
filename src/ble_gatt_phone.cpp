@@ -142,10 +142,10 @@ void BleGattPhone::updateConfigSnapshot(const TrackerConfig& cfg) {
     }
 }
 
-void BleGattPhone::updateDeviceInfoSnapshot(const std::string& devInfoJson) {
+void BleGattPhone::updateDeviceInfoSnapshot(const std::string& devInfoJson, bool notifyNow) {
     if (!gCharDevInfo) return;
     gCharDevInfo->setValue(devInfoJson);
-    if (phoneConnected_) {
+    if (phoneConnected_ && notifyNow) {
         gCharDevInfo->notify();
     }
 }
@@ -195,9 +195,14 @@ void BleGattPhone::notifyDiagnosticsJson(const std::string& diagJson) {
 void BleGattPhone::notifyOtaStatus(const std::string& statusJson) {
     if (!gCharOtaCtrl) return;
     gCharOtaCtrl->setValue(statusJson);
-    if (phoneConnected_) {
-        gCharOtaCtrl->notify();
+    if (!phoneConnected_) return;
+
+    if (gCharOtaCtrl->getSubscribedCount() == 0) {
+        Serial.printf("[OTA] notify skipped (no subscriber): %s\n", statusJson.c_str());
+        return;
     }
+    gCharOtaCtrl->notify();
+    delay(5);
 }
 
 void BleGattPhone::onClientConnect(uint16_t mtu) {

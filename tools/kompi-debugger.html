@@ -731,6 +731,11 @@
       }
     }
 
+    async function readOtaCtrlStatus() {
+      const dv = await state.chOtaCtrl.readValue();
+      return JSON.parse(decoder.decode(dv));
+    }
+
     async function runBleOta() {
       if (!state.chOtaCtrl || !state.chOtaData) {
         throw new Error("Connected board firmware does not support BLE OTA yet (flash v0.1.0 via USB once)");
@@ -747,20 +752,26 @@
 
       try {
         setOtaUi("Starting...", "warn", 0, "Negotiating OTA session...");
-        const startPromise = waitOtaStatus(10000);
+        const startPromise = waitOtaStatus(3500);
         await state.chOtaCtrl.writeValueWithResponse(encoder.encode(JSON.stringify({
           cmd: "start",
           size: total,
           crc32: state.ota.crc32Hex,
         })));
 
-        const readyMsg = await startPromise;
+        let readyMsg;
+        try {
+          readyMsg = await startPromise;
+        } catch {
+          readyMsg = await readOtaCtrlStatus();
+          logEvent(`OTA start synced via READ: ${JSON.stringify(readyMsg)}`);
+        }
         if (readyMsg.state !== "ready") {
           throw new Error(readyMsg.code || readyMsg.detail || `Unexpected start reply: ${readyMsg.state}`);
         }
 
         const chunkSize = Number(readyMsg.chunk_size) || 240;
-        const winCount = Number(readyMsg.window) || 8;
+        const winCount = Number(readyMsg.window) || 4;
         logEvent(`OTA session ready: chunk=${chunkSize} B, window=${winCount}, mtu=${readyMsg.mtu}`);
 
         const t0 = performance.now();
@@ -771,7 +782,7 @@
           if (state.ota.aborted) {
             throw new Error("Aborted by user");
           }
-          const ackPromise = waitOtaStatus(15000);
+          const ackPromise = waitOtaStatus(3500);
           let sentInWin = 0;
 
           while (sentInWin < winCount && offset < total) {
@@ -790,36 +801,68 @@
             sentInWin++;
           }
 
-          const ack = await ackPromise;
+          let ack;
+          try {
+            ack = await ackPromise;
+          } catch {
+            retries++;
+            if (retries > 20) {
+              throw new Error("OTA status timeout from tracker (too many lost ACKs)");
+            }
+            const statusPromise = waitOtaStatus(2500);
+            try {
+              await state.chOtaCtrl.writeValueWithResponse(encoder.encode(JSON.stringify({ cmd: "status" })));
+              ack = await statusPromise;
+            } catch {
+              ack = await readOtaCtrlStatus();
+            }
+            if (ack.state === "progress" && ack.received !== undefined) {
+              offset = Number(ack.received) || 0;
+              logEvent(`OTA synced offset to ${offset} B (${retries}/20)`, true);
+            }
+          }
+
           if (ack.state === "error") {
             throw new Error(`Device error: ${ack.code || ""} ${ack.detail || ""}`.trim());
           }
           if (ack.state === "resend") {
             retries++;
-            if (retries > 15) {
+            if (retries > 20) {
               throw new Error("Too many BLE OTA resend retries");
             }
             offset = Number(ack.expected_offset) || 0;
-            logEvent(`OTA resending from offset ${offset} (retry ${retries}/15)`, true);
+            logEvent(`OTA resending from offset ${offset} (retry ${retries}/20)`, true);
             continue;
           }
           if (ack.state === "progress") {
-            const pct = Math.round((Number(ack.received) * 100) / total);
+            const rec = Number(ack.received) || offset;
+            if (rec > offset) offset = rec;
+            const pct = Math.round((rec * 100) / total);
             const elapsedS = Math.max(0.1, (performance.now() - t0) / 1000);
-            const kbps = (Number(ack.received) / 1024 / elapsedS).toFixed(1);
+            const kbps = (rec / 1024 / elapsedS).toFixed(1);
             setOtaUi(
               `Flashing ${pct}%`,
               "warn",
               pct,
-              `${(Number(ack.received) / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} KB (${kbps} KB/s)`
+              `${(rec / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} KB (${kbps} KB/s)`
             );
           }
         }
 
         setOtaUi("Verifying...", "warn", 100, "Verifying CRC32 & committing flash...");
-        const donePromise = waitOtaStatus(15000);
+        const donePromise = waitOtaStatus(5000);
         await state.chOtaCtrl.writeValueWithResponse(encoder.encode(JSON.stringify({ cmd: "commit" })));
-        const doneMsg = await donePromise;
+        let doneMsg;
+        try {
+          doneMsg = await donePromise;
+        } catch {
+          try {
+            doneMsg = await readOtaCtrlStatus();
+          } catch {
+            // Device may have rebooted immediately after Update.end(true)
+            doneMsg = { state: "done" };
+          }
+        }
         if (doneMsg.state !== "done") {
           throw new Error(`Commit failed: ${doneMsg.code || doneMsg.state}`);
         }

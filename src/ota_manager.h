@@ -29,8 +29,9 @@ bool otaParseDataFrame(
 class OtaManager {
 public:
     using NotifyFn = void (*)(const std::string& statusJson);
+    using StateFn  = void (*)(bool otaActive);
 
-    void init(NotifyFn notifyFn);
+    void init(NotifyFn notifyFn, StateFn stateFn = nullptr);
 
     /// Called from NimBLE characteristic write callbacks (must NOT perform Flash/Update writes).
     void onControlWrite(const std::string& rawJson, uint16_t currentMtu);
@@ -53,6 +54,7 @@ private:
         START  = 1,
         COMMIT = 2,
         ABORT  = 3,
+        STATUS = 4,
     };
 
     struct ChunkSlot {
@@ -67,6 +69,7 @@ private:
     void clearRing();
 
     NotifyFn  notifyFn_          = nullptr;
+    StateFn   stateFn_           = nullptr;
 
     // Pending control command from NimBLE callback -> loop()
     CtrlCmd   pendingCmd_        = CtrlCmd::NONE;
@@ -91,6 +94,7 @@ private:
     uint32_t  crcRunning_        = 0;
     uint16_t  chunkSize_         = 16;
     uint8_t   chunksSinceAck_    = 0;
+    uint8_t   lastPctLog_        = 255;
     uint32_t  lastActivityMs_    = 0;
     uint32_t  lastResendMs_      = 0;
     bool      rebootPending_     = false;

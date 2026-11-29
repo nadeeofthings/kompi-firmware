@@ -74,11 +74,11 @@ kompi::DiagnosticsCounters collectDiagCounters(uint32_t nowMs) {
     return c;
 }
 
-void pushInfoAndDiag(uint32_t nowMs, bool pushDiag) {
+void pushInfoAndDiag(uint32_t nowMs, bool pushDiag, bool notifyInfo = true) {
     kompi::DiagnosticsCounters c = collectDiagCounters(nowMs);
     std::string infoJson;
     gEngine.serializeDeviceInfoJson(KOMPI_FW_VERSION, gBleMesh.deviceName(), c, infoJson);
-    gPhoneGatt.updateDeviceInfoSnapshot(infoJson);
+    gPhoneGatt.updateDeviceInfoSnapshot(infoJson, notifyInfo);
 
     if (pushDiag) {
         std::string diagJson;
@@ -338,9 +338,22 @@ void setup() {
     gEngine.init(mac, cfg, nowMs);
 
     bool loraInitOk = gLora.init(cfg.loraFreqHz, cfg.loraTxPowerDbm);
-    gOta.init([](const std::string& statusJson) {
-        gPhoneGatt.notifyOtaStatus(statusJson);
-    });
+    gOta.init(
+        [](const std::string& statusJson) {
+            gPhoneGatt.notifyOtaStatus(statusJson);
+        },
+        [](bool active) {
+            gPrevOtaActive = active;
+            gBleMesh.setOtaMode(active);
+            if (active) {
+                gLora.setRxEnabled(false);
+                gPrevMasterLora = false;
+                gPrevSlaveLora = false;
+                digitalWrite(PIN_STATUS_LED, HIGH);
+            } else {
+                digitalWrite(PIN_STATUS_LED, LOW);
+            }
+        });
     gBleMesh.init(gEngine.selfShortSuffix(), cfg, &gPhoneGatt, &gOta);
 
     pushInfoAndDiag(nowMs, false);
@@ -581,7 +594,7 @@ void loop() {
             gLora.stateString(),
             phoneConn);
 
-        pushInfoAndDiag(nowMs, false);
+        pushInfoAndDiag(nowMs, false, false);
     }
 
     if (phoneConn && (nowMs - gLastDiagPushMs) >= KOMPI_DIAG_NOTIFY_MS) {
