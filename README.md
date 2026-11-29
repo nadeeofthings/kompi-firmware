@@ -120,15 +120,24 @@ g++ -std=c++17 -Wall -Wextra -Werror -DKOMPI_NATIVE_TEST \
   -o /tmp/kompi_tests && /tmp/kompi_tests
 ```
 
-### 3. Launch the Web Bluetooth Phone Debugger
+### 3. Launch the Web Bluetooth Phone Debugger (Installable PWA)
 
-Web Bluetooth requires a secure origin (`https://` or `http://localhost`). Start the included HTTPS helper:
+**Option A — GitHub Pages (Recommended for phones & field use):**
+
+Open `https://nadeeofthings.github.io/kompi-firmware/` in **Chrome** (Android / Desktop) or **Bluefy** (iOS). Because GitHub Pages serves a trusted HTTPS origin with a Web App Manifest and Service Worker (`tools/manifest.webmanifest`, `tools/sw.js`), Android Chrome lets you tap **Install App** (or **⋮ → Add to Home screen → Install**) to install it as a standalone home-screen app that launches offline in the field.
+
+> [!NOTE]
+> One-time GitHub setup: In your repository on GitHub, go to **Settings → Pages → Build and deployment → Source** and select **GitHub Actions** (GitHub Pages requires a public repository on free GitHub plans).
+
+**Option B — Local LAN HTTPS fallback (browser-only, no PWA install):**
 
 ```bash
 python3 tools/serve_https.py
 ```
 
-Open the printed URL (e.g. `https://<your-lan-ip>:8443/kompi-debugger.html`) in **Chrome** (Android / Desktop) or **Bluefy** (iOS) and accept the self-signed certificate warning. From the debugger you can:
+Open `https://<your-lan-ip>:8443/kompi-debugger.html` and accept the self-signed certificate warning (Chrome disables PWA installation on self-signed HTTPS origins).
+
+From the debugger you can:
 - Connect to any `KOMPI-M-XXXX` or `KOMPI-S-XXXX` node
 - View live fleet positions on a map and raw reassembled JSON
 - Inspect under-the-hood counters (`Diagnostics Stream` — GPS bytes/CRC, BLE bursts/RX, LoRa TX/RX/DIO1/RSSI/SNR, per-peer link health)

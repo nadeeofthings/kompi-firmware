@@ -1,0 +1,63 @@
+name: Deploy Kompi Debugger PWA to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "tools/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare static PWA site
+        run: |
+          mkdir -p _site/icons
+          cp tools/kompi-debugger.html _site/kompi-debugger.html
+          cp tools/manifest.webmanifest _site/manifest.webmanifest
+          cp tools/sw.js _site/sw.js
+          cp tools/icons/*.png _site/icons/
+          touch _site/.nojekyll
+          cat <<'EOF' > _site/index.html
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta http-equiv="refresh" content="0; url=./kompi-debugger.html" />
+            <title>Kompi BLE + LoRa Debugger</title>
+          </head>
+          <body>
+            <script>location.replace("./kompi-debugger.html");</script>
+            <p>Redirecting to <a href="./kompi-debugger.html">Kompi BLE + LoRa Debugger</a>...</p>
+          </body>
+          </html>
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

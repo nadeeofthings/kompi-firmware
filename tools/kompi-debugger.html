@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
   <title>Kompi BLE Tracker Debugger</title>
   <link
     rel="stylesheet"
@@ -103,7 +107,10 @@
           <h1>Kompi BLE + LoRa Debugger</h1>
           <div class="muted" id="bleSupportHint">Checking Web Bluetooth support...</div>
         </div>
-        <span class="badge" id="connBadge">Disconnected</span>
+        <div class="row">
+          <button id="btnInstallApp" style="display:none;">Install App</button>
+          <span class="badge" id="connBadge">Disconnected</span>
+        </div>
       </div>
       <div class="row">
         <button class="primary" id="btnConnect">Connect Kompi Node</button>
@@ -658,6 +665,32 @@
     }
 
     window.addEventListener("DOMContentLoaded", () => {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      }
+
+      let deferredInstallPrompt = null;
+      const btnInstall = $("btnInstallApp");
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        btnInstall.style.display = "inline-block";
+      });
+      window.addEventListener("appinstalled", () => {
+        deferredInstallPrompt = null;
+        btnInstall.style.display = "none";
+        logEvent("Kompi PWA installed");
+      });
+      btnInstall.onclick = async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+        if (choice && choice.outcome === "accepted") {
+          btnInstall.style.display = "none";
+        }
+        deferredInstallPrompt = null;
+      };
+
       const hint = $("bleSupportHint");
       if (!window.isSecureContext) {
         hint.textContent = "Insecure context (HTTP). Serve over HTTPS or localhost for Web Bluetooth.";
