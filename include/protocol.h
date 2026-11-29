@@ -1,0 +1,75 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace kompi {
+
+constexpr uint8_t PKT_MAGIC_TELEMETRY     = 0x11;
+constexpr uint8_t PKT_MAGIC_MASTER_BEACON = 0x12;
+constexpr uint8_t PKT_MAGIC_CONTROL       = 0x13;
+
+constexpr uint8_t CTRL_CMD_SET_LORA_MODE  = 0x01;
+
+constexpr uint8_t FLAG_IS_MASTER          = 0x10;
+constexpr uint8_t FLAG_GPS_VALID          = 0x20;
+constexpr uint8_t FLAG_VIA_LORA           = 0x40;
+
+constexpr size_t MESH_PACKET_SIZE         = 26;
+
+#pragma pack(push, 1)
+struct MeshPacket {
+    uint8_t  magic_ver;   // 0x11 = Telemetry, 0x12 = Master Beacon
+    uint8_t  ttl_flags;   // [3:0] TTL, [4] is_master, [5] gps_valid, [6] via_lora, [7] reserved
+    uint8_t  seq;         // Rolling sequence number 0..255
+    uint8_t  node_id[6];  // ESP32 eFuse MAC address
+    int32_t  lat_e7;      // Latitude * 1e7
+    int32_t  lon_e7;      // Longitude * 1e7
+    uint8_t  battery;     // 0..100 %
+    uint32_t ts_sec;      // UTC Unix epoch in seconds
+    uint16_t net_id;      // Network / fleet group ID
+    uint16_t crc16;       // CRC-16/CCITT-FALSE over bytes [0..23]
+
+    uint8_t ttl() const { return ttl_flags & 0x0F; }
+    void setTtl(uint8_t ttlVal) {
+        ttl_flags = static_cast<uint8_t>((ttl_flags & 0xF0U) | (ttlVal & 0x0FU));
+    }
+
+    bool isMaster() const { return (ttl_flags & FLAG_IS_MASTER) != 0; }
+    bool isGpsValid() const { return (ttl_flags & FLAG_GPS_VALID) != 0; }
+    bool isViaLora() const { return (ttl_flags & FLAG_VIA_LORA) != 0; }
+
+    void setFlags(bool master, bool gpsValid, bool viaLora) {
+        uint8_t f = 0;
+        if (master)   f |= FLAG_IS_MASTER;
+        if (gpsValid) f |= FLAG_GPS_VALID;
+        if (viaLora)  f |= FLAG_VIA_LORA;
+        ttl_flags = static_cast<uint8_t>((ttl_flags & 0x0FU) | f);
+    }
+};
+#pragma pack(pop)
+
+static_assert(sizeof(MeshPacket) == MESH_PACKET_SIZE, "MeshPacket must be exactly 26 bytes");
+
+/// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF).
+uint16_t crc16_ccitt(const uint8_t* data, size_t len);
+
+/// Serialize packet into 26-byte wire buffer (little-endian) and compute CRC-16.
+void encodePacket(MeshPacket pkt, uint8_t out26[MESH_PACKET_SIZE]);
+
+/// Deserialize and validate magic_ver, CRC-16, and expectedNetId.
+bool decodeAndValidatePacket(const uint8_t* buf, size_t len, uint16_t expectedNetId, MeshPacket& outPkt);
+
+/// Deterministic 32 uppercase hex character device ID derived from SHA-256(mac[0..5])[0..15].
+void macToDeviceIdHex(const uint8_t mac[6], char out33[33]);
+
+/// Short 4 uppercase hex character suffix from last 2 MAC bytes (e.g. "A412").
+void macToShortSuffix(const uint8_t mac[6], char out5[5]);
+
+/// Compute SX1262 SetTxParams dBm setting for Heltec WiFi LoRa 32 V4.2 GC1109 FEM + 17 dB Pi-attenuator.
+int8_t gc1109TargetDbmToSx1262Power(int8_t targetDbm);
+
+/// Compute SX1262 SetTxParams dBm setting for Heltec WiFi LoRa 32 V4.3 KCT8103L FEM.
+int8_t kct8103lTargetDbmToSx1262Power(int8_t targetDbm);
+
+}  // namespace kompi

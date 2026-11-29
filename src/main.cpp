@@ -1,0 +1,571 @@
+#include <Arduino.h>
+#include <cstring>
+#include <esp_mac.h>
+#include "driver/rtc_io.h"
+
+#include "ble_gatt_phone.h"
+#include "ble_mesh.h"
+#include "board_pins.h"
+#include "config.h"
+#include "display_ui.h"
+#include "gps_manager.h"
+#include "lora_manager.h"
+#include "power_battery.h"
+#include "protocol.h"
+#include "storage.h"
+#include "tracker_engine.h"
+
+namespace {
+
+kompi::StorageManager gStorage;
+kompi::PowerBattery   gPower;
+kompi::GpsManager     gGps;
+kompi::LoraManager    gLora;
+kompi::BleGattPhone   gPhoneGatt;
+kompi::BleMeshManager gBleMesh;
+kompi::DisplayUi      gDisplay;
+kompi::TrackerEngine  gEngine;
+
+uint32_t gLastBatteryMs   = 0;
+uint32_t gLastOledMs      = 0;
+uint32_t gLastHeartbeatMs = 0;
+uint32_t gLastDiagPushMs  = 0;
+bool     gVerboseDebug    = true;
+bool     gPrevSlaveLora   = false;
+bool     gPrevMasterLora  = false;
+bool     gPrevPhoneConn   = false;
+String   gCliLine;
+
+kompi::DiagnosticsCounters collectDiagCounters(uint32_t nowMs) {
+    kompi::GpsFix fix = gGps.currentFix();
+    kompi::GpsStats gpsSt = gGps.stats();
+    kompi::BatteryStatus bat = gPower.lastBattery();
+    kompi::BleMeshStats bleSt = gBleMesh.stats();
+    kompi::LoraStats loraSt = gLora.stats();
+
+    kompi::DiagnosticsCounters c{};
+    c.uptimeS = nowMs / 1000UL;
+    c.freeHeapKb = ESP.getFreeHeap() / 1024U;
+    c.loraStateStr = gLora.stateString();
+    c.vbatMv = bat.vbatMv;
+    c.batteryPct = bat.percent;
+    c.gps = fix;
+    c.gpsBytes = gpsSt.rxBytes;
+    c.gpsCrcErr = gpsSt.failedChecksums;
+    c.bleAdv = bleSt.totalAdvSeen;
+    c.bleTx = bleSt.meshTxBursts;
+    c.bleRx = bleSt.meshRxValid;
+    c.bleBad = bleSt.meshRxInvalid;
+    c.loraTxOk = loraSt.txOk;
+    c.loraTxFail = loraSt.txFail;
+    c.loraLastTxRc = loraSt.lastTxRc;
+    c.loraRxOk = loraSt.rxOk;
+    c.loraRxCrc = loraSt.rxCrcErr;
+    c.loraRxBad = loraSt.rxDecodeErr;
+    c.loraDio1 = loraSt.dio1Irqs;
+    c.loraLastRssi = loraSt.lastRssi;
+    c.loraLastSnr = loraSt.lastSnr;
+    return c;
+}
+
+void pushInfoAndDiag(uint32_t nowMs, bool pushDiag) {
+    kompi::DiagnosticsCounters c = collectDiagCounters(nowMs);
+    std::string infoJson;
+    gEngine.serializeDeviceInfoJson(KOMPI_FW_VERSION, gBleMesh.deviceName(), c, infoJson);
+    gPhoneGatt.updateDeviceInfoSnapshot(infoJson);
+
+    if (pushDiag) {
+        std::string diagJson;
+        gEngine.serializeDiagnosticsJson(nowMs, c, diagJson);
+        gPhoneGatt.notifyDiagnosticsJson(diagJson);
+    }
+}
+
+void applyConfigChange(const kompi::TrackerConfig& nextCfg, uint32_t nowMs) {
+    gStorage.saveConfig(nextCfg);
+    gEngine.setConfig(nextCfg, nowMs);
+    gLora.reconfigure(nextCfg.loraFreqHz, nextCfg.loraTxPowerDbm);
+    gPhoneGatt.updateConfigSnapshot(nextCfg);
+
+    kompi::GpsFix fix = gGps.currentFix();
+    kompi::BatteryStatus bat = gPower.lastBattery();
+    kompi::PeerCounts counts = gEngine.peerCounts();
+    gBleMesh.updateAdvertisementMeta(
+        nextCfg.role,
+        bat.percent,
+        counts.totalActive,
+        fix.valid,
+        gLora.state() != kompi::LoraRadioState::IDLE);
+
+    pushInfoAndDiag(nowMs, true);
+
+    Serial.printf("[CFG] role=%s net=%04X interval=%lu lora_mode=%s tx=%d dBm freq=%lu Hz\n",
+                  (nextCfg.role == kompi::DeviceRole::MASTER) ? "MASTER" : "SLAVE",
+                  nextCfg.netId,
+                  static_cast<unsigned long>(nextCfg.reportIntervalMs),
+                  kompi::TrackerEngine::loraModeString(nextCfg.loraMode),
+                  nextCfg.loraTxPowerDbm,
+                  static_cast<unsigned long>(nextCfg.loraFreqHz));
+}
+
+void broadcastFleetLoraMode(kompi::LoraModeConfig mode, uint32_t nowMs) {
+    kompi::TrackerConfig cfg = gEngine.config();
+    cfg.loraMode = mode;
+    applyConfigChange(cfg, nowMs);
+
+    kompi::MeshPacket ctrl = gEngine.buildControlPacket(
+        kompi::CTRL_CMD_SET_LORA_MODE,
+        static_cast<uint8_t>(mode),
+        KOMPI_MESH_MAX_TTL,
+        nowMs);
+    // Send over BLE Mesh (twice spaced slightly for reliability) AND over LoRa for out-of-range nodes
+    gBleMesh.enqueueMeshTx(ctrl, 0);
+    gBleMesh.enqueueMeshTx(ctrl, 250);
+    gLora.transmitPacket(ctrl);
+    Serial.printf("[CTRL] Broadcast fleet lora_mode=%s (seq=%u)\n",
+                  kompi::TrackerEngine::loraModeString(mode), ctrl.seq);
+}
+
+void triggerLoraTxSelfTest() {
+    kompi::MeshPacket testPkt{};
+    testPkt.magic_ver = kompi::PKT_MAGIC_TELEMETRY;
+    testPkt.setTtl(0);
+    testPkt.setFlags(
+        gEngine.config().role == kompi::DeviceRole::MASTER,
+        gGps.currentFix().valid,
+        true);
+    std::memcpy(testPkt.node_id, gEngine.selfMac(), 6);
+    testPkt.battery = gPower.lastBattery().percent;
+    testPkt.net_id = gEngine.config().netId;
+
+    float noise = 0.0f;
+    int16_t rc = 0;
+    uint32_t dur = 0;
+    bool ok = gLora.runHardwareSelfTest(noise, rc, dur, testPkt);
+    Serial.printf("[LORA-TEST] %s noise=%.1fdBm rc=%d dur=%lums\n",
+                  ok ? "PASS" : "FAIL", noise, rc, static_cast<unsigned long>(dur));
+}
+
+void runHardwareDiagnostics() {
+    Serial.println("\n================ KOMPI HARDWARE DIAGNOSTICS ================");
+    Serial.printf("[MCU]   Chip=%s Rev=%d Cores=%d CPU=%uMHz\n",
+                  ESP.getChipModel(), ESP.getChipRevision(),
+                  ESP.getChipCores(), ESP.getCpuFreqMHz());
+    Serial.printf("[MEM]   Flash=%uMB PSRAM=%uKB (free %uKB) Heap=%u/%uKB\n",
+                  ESP.getFlashChipSize() / (1024U * 1024U),
+                  ESP.getPsramSize() / 1024U,
+                  ESP.getFreePsram() / 1024U,
+                  ESP.getFreeHeap() / 1024U,
+                  ESP.getHeapSize() / 1024U);
+
+    kompi::BatteryStatus bat = gPower.sampleBattery();
+    Serial.printf("[PWR]   VBAT=%umV (%u%%) Vext=ON VGNSS=ON\n",
+                  bat.vbatMv, bat.percent);
+
+    uint8_t i2cFound = 0;
+    gDisplay.scanI2c(i2cFound);
+    Serial.printf("[OLED]  SSD1315 I2C@0x3C (SDA=%d,SCL=%d,RST=%d): %s (err=%u, scan=0x%02X)\n",
+                  PIN_OLED_SDA, PIN_OLED_SCL, PIN_OLED_RST,
+                  gDisplay.isDetected() ? "OK (ACK)" : "NOT PRESENT (NACK)",
+                  gDisplay.lastProbeError(),
+                  i2cFound);
+
+    kompi::GpsFix fix = gGps.currentFix();
+    kompi::GpsStats gpsSt = gGps.stats();
+    uint32_t gpsAgeMs = (gpsSt.rxBytes > 0) ? (millis() - gpsSt.lastByteMs) : 0;
+    Serial.printf("[GPS]   UART1(RX=%d,TX=%d @%d) rxBytes=%lu lastByteAge=%lums fix=%s sats=%u ch=%lu okSentences=%lu badCrc=%lu\n",
+                  PIN_GPS_RX, PIN_GPS_TX, KOMPI_GPS_BAUD,
+                  static_cast<unsigned long>(gpsSt.rxBytes),
+                  static_cast<unsigned long>(gpsAgeMs),
+                  fix.valid ? "YES" : "NO",
+                  static_cast<unsigned>(fix.sats),
+                  static_cast<unsigned long>(gpsSt.charsProcessed),
+                  static_cast<unsigned long>(gpsSt.sentencesWithFix),
+                  static_cast<unsigned long>(gpsSt.failedChecksums));
+    if (gpsSt.lastNmea[0] != '\0') {
+        Serial.printf("[GPS]   Last NMEA: %s\n", gpsSt.lastNmea);
+    } else {
+        Serial.println("[GPS]   Last NMEA: <none received yet>");
+    }
+
+    kompi::BleMeshStats bleSt = gBleMesh.stats();
+    Serial.printf("[BLE]   Name=%s advSeen=%lu kompiPkt=%lu txBursts=%lu rxValid=%lu rxBad=%lu lastRssi=%ddBm phone=%s\n",
+                  gBleMesh.deviceName(),
+                  static_cast<unsigned long>(bleSt.totalAdvSeen),
+                  static_cast<unsigned long>(bleSt.kompiMfgSeen),
+                  static_cast<unsigned long>(bleSt.meshTxBursts),
+                  static_cast<unsigned long>(bleSt.meshRxValid),
+                  static_cast<unsigned long>(bleSt.meshRxInvalid),
+                  bleSt.lastAnyRssi,
+                  gPhoneGatt.isPhoneConnected() ? "CONNECTED" : "IDLE");
+
+    digitalWrite(PIN_STATUS_LED, HIGH);
+    delay(60);
+    digitalWrite(PIN_STATUS_LED, LOW);
+    Serial.printf("[IO]    USER_BTN(GPIO%d)=%s LED(GPIO%d)=PULSE_OK\n",
+                  PIN_USER_BTN, (digitalRead(PIN_USER_BTN) == LOW) ? "PRESSED" : "RELEASED",
+                  PIN_STATUS_LED);
+
+    triggerLoraTxSelfTest();
+    kompi::LoraStats loraSt = gLora.stats();
+    Serial.printf("[LORA]  SX1262+GC1109 init=%s txOk=%lu txFail=%lu lastTxRc=%d rxOk=%lu rxCrc=%lu rxBad=%lu dio1=%lu\n",
+                  loraSt.initialized ? "OK" : "FAIL",
+                  static_cast<unsigned long>(loraSt.txOk),
+                  static_cast<unsigned long>(loraSt.txFail),
+                  static_cast<int>(loraSt.lastTxRc),
+                  static_cast<unsigned long>(loraSt.rxOk),
+                  static_cast<unsigned long>(loraSt.rxCrcErr),
+                  static_cast<unsigned long>(loraSt.rxDecodeErr),
+                  static_cast<unsigned long>(loraSt.dio1Irqs));
+    Serial.println("============================================================\n");
+}
+
+void handleSerialCli(uint32_t nowMs) {
+    while (Serial.available() > 0) {
+        char c = static_cast<char>(Serial.read());
+        if (c == '\r') continue;
+        if (c != '\n') {
+            if (gCliLine.length() < 96) gCliLine += c;
+            continue;
+        }
+
+        gCliLine.trim();
+        if (gCliLine.length() == 0) continue;
+
+        if (gCliLine == "help") {
+            Serial.println("Commands: diag | status | json | role master|slave | lora auto|on|only | lora all auto|on|only | lora txtest | debug on|off | gps raw on|off | net <hex4>");
+        } else if (gCliLine == "diag") {
+            runHardwareDiagnostics();
+        } else if (gCliLine == "status") {
+            kompi::DiagnosticsCounters c = collectDiagCounters(nowMs);
+            std::string info;
+            gEngine.serializeDeviceInfoJson(KOMPI_FW_VERSION, gBleMesh.deviceName(), c, info);
+            Serial.println(info.c_str());
+        } else if (gCliLine == "json") {
+            std::string fleet;
+            gEngine.serializeFleetJson(fleet);
+            Serial.println(fleet.c_str());
+        } else if (gCliLine == "role master") {
+            kompi::TrackerConfig cfg = gEngine.config();
+            cfg.role = kompi::DeviceRole::MASTER;
+            applyConfigChange(cfg, nowMs);
+        } else if (gCliLine == "role slave") {
+            kompi::TrackerConfig cfg = gEngine.config();
+            cfg.role = kompi::DeviceRole::SLAVE;
+            applyConfigChange(cfg, nowMs);
+        } else if (gCliLine == "lora auto") {
+            kompi::TrackerConfig cfg = gEngine.config();
+            cfg.loraMode = kompi::LoraModeConfig::AUTO;
+            applyConfigChange(cfg, nowMs);
+        } else if (gCliLine == "lora on") {
+            kompi::TrackerConfig cfg = gEngine.config();
+            cfg.loraMode = kompi::LoraModeConfig::FORCE_ON;
+            applyConfigChange(cfg, nowMs);
+        } else if (gCliLine == "lora only") {
+            kompi::TrackerConfig cfg = gEngine.config();
+            cfg.loraMode = kompi::LoraModeConfig::LORA_ONLY;
+            applyConfigChange(cfg, nowMs);
+        } else if (gCliLine == "lora all auto") {
+            broadcastFleetLoraMode(kompi::LoraModeConfig::AUTO, nowMs);
+        } else if (gCliLine == "lora all on") {
+            broadcastFleetLoraMode(kompi::LoraModeConfig::FORCE_ON, nowMs);
+        } else if (gCliLine == "lora all only") {
+            broadcastFleetLoraMode(kompi::LoraModeConfig::LORA_ONLY, nowMs);
+        } else if (gCliLine == "lora txtest") {
+            triggerLoraTxSelfTest();
+        } else if (gCliLine == "debug on") {
+            gVerboseDebug = true;
+            Serial.println("[DBG] Verbose logging ON");
+        } else if (gCliLine == "debug off") {
+            gVerboseDebug = false;
+            Serial.println("[DBG] Verbose logging OFF");
+        } else if (gCliLine == "gps raw on") {
+            gGps.setRawEcho(true);
+            Serial.println("[GPS] Raw NMEA echo ON");
+        } else if (gCliLine == "gps raw off") {
+            gGps.setRawEcho(false);
+            Serial.println("[GPS] Raw NMEA echo OFF");
+        } else if (gCliLine.startsWith("net ")) {
+            uint32_t nid = strtoul(gCliLine.substring(4).c_str(), nullptr, 16);
+            if (nid >= 1 && nid <= 0xFFFF) {
+                kompi::TrackerConfig cfg = gEngine.config();
+                cfg.netId = static_cast<uint16_t>(nid);
+                applyConfigChange(cfg, nowMs);
+            } else {
+                Serial.println("Invalid net_id (use 0001..FFFF)");
+            }
+        } else {
+            Serial.printf("Unknown command: %s (type 'help')\n", gCliLine.c_str());
+        }
+        gCliLine = "";
+    }
+}
+
+}  // namespace
+
+void setup() {
+    rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_LORA_FEM_PWR));
+    rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_LORA_FEM_EN));
+
+    pinMode(PIN_STATUS_LED, OUTPUT);
+    digitalWrite(PIN_STATUS_LED, LOW);
+
+    Serial.begin(115200);
+    delay(400);
+    Serial.println("\n=== Kompi WiFi LoRa 32 V4 Firmware v" KOMPI_FW_VERSION " ===");
+
+    gPower.init();
+    gGps.init();
+    gDisplay.init();
+
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_BT);
+
+    kompi::TrackerConfig cfg = gStorage.loadConfig();
+    uint32_t nowMs = millis();
+    gEngine.init(mac, cfg, nowMs);
+
+    bool loraInitOk = gLora.init(cfg.loraFreqHz, cfg.loraTxPowerDbm);
+    gBleMesh.init(gEngine.selfShortSuffix(), cfg, &gPhoneGatt);
+
+    pushInfoAndDiag(nowMs, false);
+
+    Serial.printf("[BOOT] ID=%s Name=%s Role=%s Net=%04X\n",
+                  gEngine.selfIdHex(),
+                  gBleMesh.deviceName(),
+                  (cfg.role == kompi::DeviceRole::MASTER) ? "MASTER" : "SLAVE",
+                  cfg.netId);
+    Serial.printf("[BOOT] Flash=%uMB PSRAM=%uKB OLED=%s VBAT=%umV(%u%%) LoRa=%s\n",
+                  ESP.getFlashChipSize() / (1024U * 1024U),
+                  ESP.getPsramSize() / 1024U,
+                  gDisplay.isDetected() ? "OK" : "NONE",
+                  gPower.lastBattery().vbatMv,
+                  gPower.lastBattery().percent,
+                  loraInitOk ? "OK" : "FAIL");
+    Serial.println("[BOOT] Type 'help' or 'diag' for full hardware diagnostics.");
+}
+
+void loop() {
+    uint32_t nowMs = millis();
+
+    gGps.poll();
+    handleSerialCli(nowMs);
+
+    kompi::ButtonEvent btn = gDisplay.pollButton(nowMs);
+    if (btn == kompi::ButtonEvent::SHORT_PRESS) {
+        gDisplay.toggleScreen();
+        if (gVerboseDebug) Serial.println("[UI] Button short press -> OLED toggled");
+    } else if (btn == kompi::ButtonEvent::LONG_PRESS_3S) {
+        kompi::TrackerConfig cfg = gEngine.config();
+        cfg.role = (cfg.role == kompi::DeviceRole::MASTER)
+                       ? kompi::DeviceRole::SLAVE
+                       : kompi::DeviceRole::MASTER;
+        applyConfigChange(cfg, nowMs);
+    }
+
+    kompi::PhoneConfigUpdate upd = gPhoneGatt.consumePendingUpdate();
+    if (upd.hasEpochSeed) {
+        gGps.seedEpochMs(upd.epochSeedMs);
+        if (gVerboseDebug) Serial.printf("[TIME] Seeded RTC from phone: %llu ms\n", upd.epochSeedMs);
+    }
+    if (upd.broadcastLoraMode) {
+        broadcastFleetLoraMode(upd.broadcastMode, nowMs);
+    } else if (upd.hasUpdate) {
+        applyConfigChange(upd.newConfig, nowMs);
+    }
+    if (upd.requestLoraTxTest) {
+        triggerLoraTxSelfTest();
+        pushInfoAndDiag(nowMs, true);
+    }
+    if (upd.requestSnapshot && gEngine.config().role == kompi::DeviceRole::MASTER) {
+        std::string fleetJson;
+        gEngine.serializeFleetJson(fleetJson);
+        gPhoneGatt.notifyTelemetryJson(fleetJson);
+        if (gVerboseDebug) Serial.printf("[PHONE] Sent on-demand snapshot (%u B)\n", static_cast<unsigned>(fleetJson.size()));
+    }
+    if (upd.requestDiag) {
+        pushInfoAndDiag(nowMs, true);
+    }
+    if (upd.requestReboot) {
+        Serial.println("[SYS] Reboot requested via BLE");
+        delay(250);
+        ESP.restart();
+    }
+
+    bool phoneConn = gPhoneGatt.isPhoneConnected();
+    if (phoneConn != gPrevPhoneConn) {
+        gPrevPhoneConn = phoneConn;
+        if (gVerboseDebug) {
+            Serial.printf("[PHONE] %s (MTU=%u)\n",
+                          phoneConn ? "Connected" : "Disconnected",
+                          gPhoneGatt.negotiatedMtu());
+        }
+    }
+
+    if ((nowMs - gLastBatteryMs) >= KOMPI_BATTERY_SAMPLE_MS) {
+        gLastBatteryMs = nowMs;
+        gPower.sampleBattery();
+    }
+
+    kompi::BleRxItem bleItem;
+    while (gBleMesh.popRxPacket(gEngine.config().netId, bleItem)) {
+        kompi::RxAction act = gEngine.onRxBlePacket(bleItem.pkt, bleItem.rssi, nowMs);
+        if (act.controlApplied) {
+            applyConfigChange(gEngine.config(), nowMs);
+            Serial.printf("[CTRL-RX] BLE control applied lora_mode=%s\n",
+                          kompi::TrackerEngine::loraModeString(act.newLoraMode));
+        }
+        if (gVerboseDebug) {
+            char suf[5];
+            kompi::macToShortSuffix(bleItem.pkt.node_id, suf);
+            Serial.printf("[BLE-RX] from=%s seq=%u ttl=%u rssi=%d type=0x%02X master=%d loraFlag=%d relay=%d\n",
+                          suf, bleItem.pkt.seq, bleItem.pkt.ttl(), bleItem.rssi,
+                          bleItem.pkt.magic_ver,
+                          bleItem.pkt.isMaster() ? 1 : 0,
+                          bleItem.pkt.isViaLora() ? 1 : 0,
+                          act.shouldRelay ? 1 : 0);
+        }
+        if (act.shouldRelay) {
+            uint32_t jitter = random(KOMPI_BLE_RELAY_JITTER_MIN_MS, KOMPI_BLE_RELAY_JITTER_MAX_MS + 1);
+            gBleMesh.enqueueMeshTx(act.relayPkt, jitter);
+        }
+    }
+
+    kompi::MeshPacket loraPkt{};
+    int16_t loraRssi = 0;
+    float loraSnr = 0.0f;
+    if (gLora.poll(gEngine.config().netId, loraPkt, loraRssi, loraSnr)) {
+        kompi::RxAction act = gEngine.onRxLoraPacket(loraPkt, loraRssi, loraSnr, nowMs);
+        if (act.controlApplied) {
+            applyConfigChange(gEngine.config(), nowMs);
+            Serial.printf("[CTRL-RX] LoRa control applied lora_mode=%s\n",
+                          kompi::TrackerEngine::loraModeString(act.newLoraMode));
+        }
+        if (gVerboseDebug) {
+            char suf[5];
+            kompi::macToShortSuffix(loraPkt.node_id, suf);
+            Serial.printf("[LORA-RX] from=%s seq=%u rssi=%d snr=%.1f type=0x%02X relayToBle=%d\n",
+                          suf, loraPkt.seq, loraRssi, loraSnr, loraPkt.magic_ver,
+                          act.shouldRelay ? 1 : 0);
+        }
+        if (act.shouldRelay) {
+            uint32_t jitter = random(KOMPI_BLE_RELAY_JITTER_MIN_MS, KOMPI_BLE_RELAY_JITTER_MAX_MS + 1);
+            gBleMesh.enqueueMeshTx(act.relayPkt, jitter);
+        }
+    }
+
+    kompi::GpsFix selfFix = gGps.currentFix();
+    kompi::BatteryStatus bat = gPower.lastBattery();
+    uint32_t loraJitter = random(0, KOMPI_LORA_TX_JITTER_MS + 1);
+    kompi::EngineTickActions actions = gEngine.tick(nowMs, selfFix, bat.percent, loraJitter);
+
+    if (actions.sendBleSelf) {
+        gBleMesh.enqueueMeshTx(actions.bleSelfPkt, 0);
+        if (gVerboseDebug) {
+            Serial.printf("[BLE-TX] seq=%u ttl=%u master=%d gps=%d bat=%u%%\n",
+                          actions.bleSelfPkt.seq,
+                          actions.bleSelfPkt.ttl(),
+                          actions.bleSelfPkt.isMaster() ? 1 : 0,
+                          actions.bleSelfPkt.isGpsValid() ? 1 : 0,
+                          actions.bleSelfPkt.battery);
+        }
+    }
+
+    if (gEngine.config().role == kompi::DeviceRole::SLAVE) {
+        gLora.setRxEnabled(false);
+        if (actions.slaveLoraFallbackActive != gPrevSlaveLora) {
+            gPrevSlaveLora = actions.slaveLoraFallbackActive;
+            Serial.printf("[STATE] Slave LoRa fallback %s\n",
+                          actions.slaveLoraFallbackActive ? "ACTIVATED" : "CLEARED");
+        }
+        if (actions.sendLoraSelf) {
+            bool queued = gLora.transmitPacket(actions.loraSelfPkt);
+            if (gVerboseDebug) {
+                Serial.printf("[LORA-TX] seq=%u gps=%d bat=%u%% queued=%d\n",
+                              actions.loraSelfPkt.seq,
+                              actions.loraSelfPkt.isGpsValid() ? 1 : 0,
+                              actions.loraSelfPkt.battery,
+                              queued ? 1 : 0);
+            }
+        }
+        digitalWrite(PIN_STATUS_LED, actions.slaveLoraFallbackActive ? HIGH : LOW);
+    } else {
+        if (actions.masterWantLoraRx != gPrevMasterLora) {
+            gPrevMasterLora = actions.masterWantLoraRx;
+            Serial.printf("[STATE] Master LoRa RX %s\n",
+                          actions.masterWantLoraRx ? "ENABLED" : "DISABLED (FEM sleep)");
+        }
+        gLora.setRxEnabled(actions.masterWantLoraRx);
+        digitalWrite(PIN_STATUS_LED, actions.masterWantLoraRx ? HIGH : LOW);
+
+        if (actions.sendPhoneSnapshot) {
+            std::string fleetJson;
+            gEngine.serializeFleetJson(fleetJson);
+            gPhoneGatt.notifyTelemetryJson(fleetJson);
+            if (gVerboseDebug && phoneConn) {
+                Serial.printf("[PHONE-TX] Notified snapshot (%u B)\n",
+                              static_cast<unsigned>(fleetJson.size()));
+            }
+        }
+    }
+
+    gBleMesh.poll(nowMs);
+
+    if ((nowMs - gLastOledMs) >= KOMPI_OLED_UPDATE_MS) {
+        gLastOledMs = nowMs;
+        kompi::PeerCounts counts = gEngine.peerCounts();
+        gBleMesh.updateAdvertisementMeta(
+            gEngine.config().role,
+            bat.percent,
+            counts.totalActive,
+            selfFix.valid,
+            gLora.state() != kompi::LoraRadioState::IDLE);
+
+        gDisplay.render(
+            gBleMesh.deviceName(),
+            gEngine.config().role,
+            gEngine.config().netId,
+            selfFix,
+            bat.percent,
+            bat.vbatMv,
+            counts,
+            gLora.stateString(),
+            phoneConn);
+
+        pushInfoAndDiag(nowMs, false);
+    }
+
+    if (phoneConn && (nowMs - gLastDiagPushMs) >= KOMPI_DIAG_NOTIFY_MS) {
+        gLastDiagPushMs = nowMs;
+        pushInfoAndDiag(nowMs, true);
+    }
+
+    if (gVerboseDebug && (nowMs - gLastHeartbeatMs) >= 5000) {
+        gLastHeartbeatMs = nowMs;
+        kompi::DiagnosticsCounters c = collectDiagCounters(nowMs);
+        kompi::PeerCounts counts = gEngine.peerCounts();
+        Serial.printf("[HEARTBEAT] up=%lus role=%s mode=%s heap=%luKB bat=%u%%(%umV) gpsBytes=%lu sats=%u fix=%d bleAdv=%lu meshTx=%lu meshRx=%lu peers(B:%u L:%u M:%u) lora=%s(tx:%lu/%lu rx:%lu/crc:%lu)\n",
+                      static_cast<unsigned long>(c.uptimeS),
+                      (gEngine.config().role == kompi::DeviceRole::MASTER) ? "MASTER" : "SLAVE",
+                      kompi::TrackerEngine::loraModeString(gEngine.config().loraMode),
+                      static_cast<unsigned long>(c.freeHeapKb),
+                      c.batteryPct,
+                      c.vbatMv,
+                      static_cast<unsigned long>(c.gpsBytes),
+                      static_cast<unsigned>(c.gps.sats),
+                      c.gps.valid ? 1 : 0,
+                      static_cast<unsigned long>(c.bleAdv),
+                      static_cast<unsigned long>(c.bleTx),
+                      static_cast<unsigned long>(c.bleRx),
+                      static_cast<unsigned>(counts.bleActive),
+                      static_cast<unsigned>(counts.loraActive),
+                      static_cast<unsigned>(counts.missingBle),
+                      c.loraStateStr,
+                      static_cast<unsigned long>(c.loraTxOk),
+                      static_cast<unsigned long>(c.loraTxFail),
+                      static_cast<unsigned long>(c.loraRxOk),
+                      static_cast<unsigned long>(c.loraRxCrc));
+    }
+
+    delay(2);
+}

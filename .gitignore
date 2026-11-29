@@ -1,0 +1,25 @@
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+.clang_complete
+.gcc-flags.json
+
+# Python / debugger tools
+__pycache__/
+*.py[cod]
+*.pem
+*.crt
+*.key
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Third-party vendor library dump (keep pinmap and schematics in resources/)
+resources/Heltec_ESP32-master/
+resources/Heltec_ESP32-master.zip

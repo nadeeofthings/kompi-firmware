@@ -1,0 +1,62 @@
+#pragma once
+
+#include <stdint.h>
+
+#define KOMPI_FW_VERSION "1.0.0"
+
+// --- BLE GATT UUIDs (Kompi Custom Service) ---
+#define KOMPI_SERVICE_UUID           "7a1f0001-4b4f-4d50-4900-000000000001"
+#define KOMPI_CHAR_TELEMETRY_UUID    "7a1f0002-4b4f-4d50-4900-000000000001"
+#define KOMPI_CHAR_CONFIG_UUID       "7a1f0003-4b4f-4d50-4900-000000000001"
+#define KOMPI_CHAR_DEVINFO_UUID      "7a1f0004-4b4f-4d50-4900-000000000001"
+#define KOMPI_CHAR_DIAG_UUID         "7a1f0005-4b4f-4d50-4900-000000000001"
+
+// --- BLE Mesh Manufacturer ID & Network Defaults ---
+#define KOMPI_COMPANY_ID             0x4B50  // 'K','P'
+#define KOMPI_DEFAULT_NET_ID         0x4B50
+#define KOMPI_BLE_AD_INFO_TYPE       0x01
+
+// --- AU915 LoRa Defaults ---
+#define KOMPI_LORA_FREQ_HZ           916800000UL
+#define KOMPI_LORA_BW_KHZ            125.0f
+#define KOMPI_LORA_SF                9
+#define KOMPI_LORA_CR                5           // 4/5
+#define KOMPI_LORA_SYNC_WORD         0x34
+#define KOMPI_LORA_PREAMBLE_LEN      8
+#define KOMPI_LORA_DEFAULT_TX_DBM    22
+#define KOMPI_LORA_MIN_TX_DBM        2
+#define KOMPI_LORA_MAX_TX_DBM        27
+
+// --- Mesh & Failover Timing Defaults ---
+#define KOMPI_DEFAULT_REPORT_MS          5000UL
+#define KOMPI_MIN_REPORT_MS              2000UL
+#define KOMPI_MAX_REPORT_MS              60000UL
+#define KOMPI_SLAVE_BLE_LOST_MS          20000UL
+#define KOMPI_MASTER_SLAVE_MISSING_MS    20000UL
+#define KOMPI_MASTER_PEER_OFFLINE_MS     600000UL  // 10 minutes
+#define KOMPI_LORA_TX_INTERVAL_MS        8000UL
+#define KOMPI_LORA_ONLY_TX_INTERVAL_MS   5000UL
+#define KOMPI_LORA_TX_JITTER_MS          1500UL
+#define KOMPI_DIAG_NOTIFY_MS             2000UL
+
+// --- Mesh Limits ---
+#define KOMPI_MESH_MAX_TTL               4
+#define KOMPI_MESH_RELAY_TTL_LORA        3
+#define KOMPI_MAX_FLEET_NODES            32
+#define KOMPI_SEEN_CACHE_SIZE            64
+#define KOMPI_SEEN_CACHE_EXPIRY_MS       30000UL
+
+// --- BLE Timing ---
+#define KOMPI_BLE_MESH_TX_BURST_MS       110UL
+#define KOMPI_BLE_RELAY_JITTER_MIN_MS    15UL
+#define KOMPI_BLE_RELAY_JITTER_MAX_MS    60UL
+#define KOMPI_BLE_DEFAULT_MTU            23
+#define KOMPI_BLE_PREFERRED_MTU          517
+
+// --- GPS UART ---
+#define KOMPI_GPS_BAUD                   9600
+
+// --- UI / Button ---
+#define KOMPI_BTN_LONG_PRESS_MS          3000UL
+#define KOMPI_OLED_UPDATE_MS             500UL
+#define KOMPI_BATTERY_SAMPLE_MS          5000UL

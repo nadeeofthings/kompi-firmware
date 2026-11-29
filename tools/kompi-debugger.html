@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Kompi BLE Tracker Debugger</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <style>
+    :root {
+      --bg: #0b1220;
+      --card: #131c31;
+      --border: #23314d;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px;
+      line-height: 1.4;
+    }
+    .wrap { max-width: 860px; margin: 0 auto; display: grid; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .between { justify-content: space-between; }
+    h1 { font-size: 1.05rem; margin: 0; }
+    h2 { font-size: 0.88rem; margin: 0 0 8px 0; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;
+      background: #1e293b; color: var(--muted); border: 1px solid var(--border);
+    }
+    .badge.ok, .badge.ble { color: #86efac; border-color: #166534; background: #052e16; }
+    .badge.lora { color: #93c5fd; border-color: #1d4ed8; background: #0f172a; }
+    .badge.warn, .badge.missing { color: #fde68a; border-color: #92400e; background: #451a03; }
+    .badge.err, .badge.offline { color: #fca5a5; border-color: #991b1b; background: #450a0a; }
+    button {
+      appearance: none; border: 1px solid var(--border); background: #1e293b; color: var(--text);
+      padding: 8px 11px; border-radius: 8px; font-size: 0.84rem; font-weight: 600;
+      cursor: pointer; touch-action: manipulation;
+    }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.warn { background: #92400e; border-color: #f59e0b; color: #fff; }
+    button.danger { background: #7f1d1d; border-color: #ef4444; color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    input {
+      background: #0f172a; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 0.86rem;
+    }
+    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 0.76rem; color: var(--muted); flex: 1 1 120px; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+    .stat { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .stat .k { font-size: 0.72rem; color: var(--muted); }
+    .stat .v { font-size: 0.92rem; font-weight: 700; margin-top: 2px; word-break: break-word; }
+    #map { height: 260px; border-radius: 10px; background: #0f172a; border: 1px solid var(--border); }
+    .map-fallback {
+      height: 260px; display: flex; align-items: center; justify-content: center;
+      color: var(--muted); text-align: center; padding: 16px; font-size: 0.85rem;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.79rem; }
+    th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.71rem; text-transform: uppercase; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    pre {
+      margin: 0; background: #0f172a; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px; font-size: 0.74rem; max-height: 210px; overflow: auto;
+      white-space: pre-wrap; word-break: break-word;
+    }
+    .log {
+      max-height: 150px; overflow: auto; font-size: 0.75rem;
+      background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+    }
+    .log div { padding: 2px 0; border-bottom: 1px dashed #1e293b; }
+    .muted { color: var(--muted); font-size: 0.79rem; }
+    .table-scroll { overflow-x: auto; }
+    .subbox { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Connection Header -->
+    <div class="card">
+      <div class="row between" style="margin-bottom: 10px;">
+        <div>
+          <h1>Kompi BLE + LoRa Debugger</h1>
+          <div class="muted" id="bleSupportHint">Checking Web Bluetooth support...</div>
+        </div>
+        <span class="badge" id="connBadge">Disconnected</span>
+      </div>
+      <div class="row">
+        <button class="primary" id="btnConnect">Connect Kompi Node</button>
+        <button id="btnConnectAll">Scan All BLE Devices</button>
+        <button class="danger" id="btnDisconnect" disabled>Disconnect</button>
+        <label class="row" style="font-size: 0.8rem; color: var(--muted); margin-left: auto;">
+          <input type="checkbox" id="chkAutoTime" checked />
+          Sync phone clock on connect
+        </label>
+      </div>
+    </div>
+
+    <!-- Node Device Info -->
+    <div class="card">
+      <div class="row between" style="margin-bottom: 8px;">
+        <h2 style="margin:0;">Connected Node Info</h2>
+        <div class="row">
+          <span class="badge" id="diagStreamBadge">Diag: --</span>
+          <button id="btnRefreshInfo" disabled>Read Info</button>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="stat"><div class="k">Name / Role</div><div class="v" id="stNameRole">--</div></div>
+        <div class="stat"><div class="k">Battery</div><div class="v" id="stBat">--</div></div>
+        <div class="stat"><div class="k">GPS Fix</div><div class="v" id="stGps">--</div></div>
+        <div class="stat"><div class="k">LoRa Mode / State</div><div class="v" id="stLora">--</div></div>
+        <div class="stat"><div class="k">Peers (BLE / LoRa / Miss)</div><div class="v" id="stPeers">--</div></div>
+        <div class="stat"><div class="k">Node ID</div><div class="v mono" style="font-size:0.74rem" id="stId">--</div></div>
+      </div>
+    </div>
+
+    <!-- Under-the-Hood Diagnostics -->
+    <div class="card">
+      <div class="row between" style="margin-bottom: 8px;">
+        <h2 style="margin:0;">Under-the-Hood Radio &amp; Link Diagnostics</h2>
+        <button id="btnRefreshDiag" disabled>Refresh Diag</button>
+      </div>
+      <div class="grid2" style="margin-bottom: 10px;">
+        <div class="stat"><div class="k">LoRa TX (OK / Fail / rc)</div><div class="v mono" id="dgLoraTx">--</div></div>
+        <div class="stat"><div class="k">LoRa RX (OK / CRC / Bad / DIO1)</div><div class="v mono" id="dgLoraRx">--</div></div>
+        <div class="stat"><div class="k">Last LoRa Signal</div><div class="v mono" id="dgLoraSig">--</div></div>
+        <div class="stat"><div class="k">BLE Mesh (Adv / TX / RX / Bad)</div><div class="v mono" id="dgBle">--</div></div>
+        <div class="stat"><div class="k">GPS UART (Bytes / CRC Err)</div><div class="v mono" id="dgGps">--</div></div>
+        <div class="stat"><div class="k">Uptime / Free Heap</div><div class="v mono" id="dgSys">--</div></div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Peer</th>
+              <th>Role</th>
+              <th>Link State</th>
+              <th>BLE Age</th>
+              <th>LoRa Age</th>
+              <th>RSSI</th>
+              <th>GPS</th>
+              <th>Bat</th>
+            </tr>
+          </thead>
+          <tbody id="peerDiagBody">
+            <tr><td colspan="8" class="muted">Waiting for diagnostics stream (7a1f0005)...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Controls & Force LoRa Tests -->
+    <div class="card">
+      <h2>Role &amp; LoRa Test Controls</h2>
+      <div class="subbox">
+        <div class="muted" style="margin-bottom: 6px;"><b>Fleet-Wide LoRa Test (Master broadcasts command to ALL nodes over BLE + LoRa):</b></div>
+        <div class="row">
+          <button class="warn" id="btnAllLoraOnly" disabled>LoRa ONLY Desk Test (ALL)</button>
+          <button class="primary" id="btnAllForceLora" disabled>Force LoRa (ALL Nodes)</button>
+          <button id="btnAllAuto" disabled>Reset ALL to AUTO</button>
+        </div>
+      </div>
+
+      <div class="subbox">
+        <div class="muted" style="margin-bottom: 6px;"><b>This Connected Node Only:</b></div>
+        <div class="row">
+          <button id="btnRoleMaster" disabled>Set MASTER</button>
+          <button id="btnRoleSlave" disabled>Set SLAVE</button>
+          <button id="btnLoraAuto" disabled>LoRa AUTO</button>
+          <button id="btnLoraOn" disabled>LoRa FORCE_ON</button>
+          <button id="btnLoraOnly" disabled>LoRa ONLY</button>
+          <button id="btnLoraTxTest" disabled>LoRa TX Test</button>
+          <button id="btnSnapshot" disabled>Request Snapshot</button>
+          <button id="btnSyncTime" disabled>Sync Time</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <label class="field">
+          Net ID (4-hex)
+          <input id="inpNetId" class="mono" value="4B50" maxlength="4" />
+        </label>
+        <label class="field">
+          Report Interval (ms)
+          <input id="inpInterval" type="number" min="2000" max="60000" step="500" value="5000" />
+        </label>
+        <label class="field">
+          LoRa TX Power (dBm)
+          <input id="inpTxPower" type="number" min="2" max="27" value="22" />
+        </label>
+        <label class="field">
+          LoRa Freq (Hz)
+          <input id="inpFreq" type="number" min="915000000" max="928000000" step="100000" value="916800000" />
+        </label>
+      </div>
+      <div class="row" style="margin-top: 10px;">
+        <button class="primary" id="btnApplyCfg" disabled>Apply Config</button>
+        <button id="btnReadCfg" disabled>Read Config</button>
+        <button class="danger" id="btnReboot" disabled>Reboot Node</button>
+      </div>
+    </div>
+
+    <!-- Map -->
+    <div class="card">
+      <div class="row between" style="margin-bottom: 8px;">
+        <h2 style="margin:0;">Live Fleet Map</h2>
+        <div class="row">
+          <span class="badge" id="chunkBadge">Waiting for telemetry...</span>
+          <button id="btnFitMap">Fit All</button>
+        </div>
+      </div>
+      <div id="map"></div>
+    </div>
+
+    <!-- Fleet Table -->
+    <div class="card">
+      <div class="row between" style="margin-bottom: 8px;">
+        <h2 style="margin:0;">Tracked Devices (<span id="fleetCount">0</span>)</h2>
+        <span class="muted" id="lastUpdateText">No snapshot yet</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>ID (short)</th>
+              <th>Latitude</th>
+              <th>Longitude</th>
+              <th>Bat</th>
+              <th>Timestamp</th>
+            </tr>
+          </thead>
+          <tbody id="fleetBody">
+            <tr><td colspan="5" class="muted">Connect to a MASTER node to receive telemetry array notifications.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Raw JSON -->
+    <div class="card">
+      <div class="row between" style="margin-bottom: 8px;">
+        <h2 style="margin:0;">Reassembled Telemetry JSON Array</h2>
+        <button id="btnCopyJson">Copy JSON</button>
+      </div>
+      <pre id="rawJson" class="mono">[]</pre>
+    </div>
+
+    <!-- Event Log -->
+    <div class="card">
+      <div class="row between" style="margin-bottom: 8px;">
+        <h2 style="margin:0;">BLE Event Log</h2>
+        <button id="btnClearLog">Clear</button>
+      </div>
+      <div id="eventLog" class="log mono"></div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script>
+    const SERVICE_UUID        = "7a1f0001-4b4f-4d50-4900-000000000001";
+    const CHAR_TELEMETRY_UUID = "7a1f0002-4b4f-4d50-4900-000000000001";
+    const CHAR_CONFIG_UUID    = "7a1f0003-4b4f-4d50-4900-000000000001";
+    const CHAR_DEVINFO_UUID   = "7a1f0004-4b4f-4d50-4900-000000000001";
+    const CHAR_DIAG_UUID      = "7a1f0005-4b4f-4d50-4900-000000000001";
+
+    const decoder = new TextDecoder("utf-8");
+    const encoder = new TextEncoder();
+
+    function createAssembler() {
+      let buf = null;
+      return {
+        reset() { buf = null; },
+        feed(dataView) {
+          const bytes = new Uint8Array(dataView.buffer, dataView.byteOffset, dataView.byteLength);
+          if (bytes.length < 3) return { done: false };
+          const msgId = bytes[0];
+          const idx = bytes[1];
+          const total = bytes[2];
+          if (total === 0 || idx >= total) return { done: false, err: `bad header ${msgId}/${idx}/${total}` };
+
+          if (!buf || buf.msgId !== msgId || buf.total !== total) {
+            buf = { msgId, total, parts: new Map() };
+          }
+          buf.parts.set(idx, bytes.slice(3));
+          if (buf.parts.size < buf.total) {
+            return { done: false, progress: `${buf.parts.size}/${buf.total}` };
+          }
+
+          let fullLen = 0;
+          for (let i = 0; i < total; i++) {
+            const p = buf.parts.get(i);
+            if (!p) return { done: false };
+            fullLen += p.length;
+          }
+          const merged = new Uint8Array(fullLen);
+          let off = 0;
+          for (let i = 0; i < total; i++) {
+            const p = buf.parts.get(i);
+            merged.set(p, off);
+            off += p.length;
+          }
+          buf = null;
+          return { done: true, msgId, total, text: decoder.decode(merged) };
+        }
+      };
+    }
+
+    const telemAssembler = createAssembler();
+    const diagAssembler = createAssembler();
+
+    const state = {
+      device: null,
+      server: null,
+      chTelemetry: null,
+      chConfig: null,
+      chDevInfo: null,
+      chDiag: null,
+      lastJsonStr: "[]",
+      fleet: [],
+      map: null,
+      markers: new Map(),
+      mapReady: false,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function logEvent(msg, isErr = false) {
+      const box = $("eventLog");
+      const row = document.createElement("div");
+      const t = new Date().toLocaleTimeString();
+      row.textContent = `[${t}] ${msg}`;
+      if (isErr) row.style.color = "#fca5a5";
+      box.prepend(row);
+      while (box.children.length > 100) box.removeChild(box.lastChild);
+    }
+
+    function setConnectedUi(connected, name = "") {
+      const badge = $("connBadge");
+      badge.textContent = connected ? `Connected: ${name || "Kompi"}` : "Disconnected";
+      badge.className = "badge " + (connected ? "ok" : "");
+
+      const ids = [
+        "btnDisconnect", "btnRefreshInfo", "btnRefreshDiag",
+        "btnAllLoraOnly", "btnAllForceLora", "btnAllAuto",
+        "btnRoleMaster", "btnRoleSlave",
+        "btnLoraAuto", "btnLoraOn", "btnLoraOnly", "btnLoraTxTest",
+        "btnSnapshot", "btnSyncTime", "btnApplyCfg", "btnReadCfg", "btnReboot"
+      ];
+      for (const id of ids) $(id).disabled = !connected;
+      if (!connected) {
+        $("btnRefreshDiag").disabled = true;
+        $("diagStreamBadge").textContent = "Diag: --";
+        $("diagStreamBadge").className = "badge";
+      }
+    }
+
+    function initMap() {
+      const el = $("map");
+      if (typeof L === "undefined") {
+        el.innerHTML = `<div class="map-fallback">Map tiles unavailable offline (Leaflet CDN not loaded).<br/>JSON telemetry and diagnostics below still work offline.</div>`;
+        return;
+      }
+      state.map = L.map("map").setView([-27.47, 153.02], 13);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap"
+      }).addTo(state.map);
+      state.mapReady = true;
+    }
+
+    function updateMap(fleet) {
+      if (!state.mapReady) return;
+      const seenIds = new Set();
+      const validLatLngs = [];
+
+      for (const dev of fleet) {
+        const lat = Number(dev.lat);
+        const lon = Number(dev.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) continue;
+
+        seenIds.add(dev.id);
+        validLatLngs.push([lat, lon]);
+        const shortId = String(dev.id || "").slice(-8);
+        const tsStr = dev.timestamp > 0 ? new Date(dev.timestamp).toLocaleTimeString() : "no-time";
+        const popup = `<b>${shortId}</b><br/>Lat: ${lat.toFixed(6)}<br/>Lon: ${lon.toFixed(6)}<br/>Bat: ${dev.battery}%<br/>Time: ${tsStr}`;
+
+        if (state.markers.has(dev.id)) {
+          state.markers.get(dev.id).setLatLng([lat, lon]).setPopupContent(popup);
+        } else {
+          const m = L.circleMarker([lat, lon], {
+            radius: 8, color: "#38bdf8", fillColor: "#0ea5e9", fillOpacity: 0.85, weight: 2
+          }).addTo(state.map).bindPopup(popup);
+          state.markers.set(dev.id, m);
+        }
+      }
+
+      for (const [id, marker] of state.markers.entries()) {
+        if (!seenIds.has(id)) {
+          state.map.removeLayer(marker);
+          state.markers.delete(id);
+        }
+      }
+
+      if (validLatLngs.length > 0 && state.fleet.length === 0) {
+        state.map.fitBounds(validLatLngs, { padding: [30, 30], maxZoom: 17 });
+      }
+    }
+
+    function renderFleet(fleet, chunkCount) {
+      updateMap(fleet);
+      state.fleet = fleet;
+      $("fleetCount").textContent = String(fleet.length);
+      $("lastUpdateText").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+
+      const badge = $("chunkBadge");
+      badge.textContent = `${fleet.length} nodes (${chunkCount} chunk${chunkCount === 1 ? "" : "s"})`;
+      badge.className = "badge ok";
+
+      const tbody = $("fleetBody");
+      tbody.innerHTML = "";
+      if (fleet.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="muted">Empty array []</td></tr>`;
+        return;
+      }
+
+      for (const dev of fleet) {
+        const tr = document.createElement("tr");
+        const shortId = String(dev.id || "").slice(-8);
+        const tsStr = dev.timestamp > 0 ? new Date(dev.timestamp).toLocaleTimeString() : "0 (unsynced)";
+        tr.innerHTML = `
+          <td class="mono" title="${dev.id}">${shortId}</td>
+          <td class="mono">${Number(dev.lat).toFixed(6)}</td>
+          <td class="mono">${Number(dev.lon).toFixed(6)}</td>
+          <td>${dev.battery}%</td>
+          <td class="mono">${tsStr}</td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+
+    function handleTelemetryPacket(dataView) {
+      const res = telemAssembler.feed(dataView);
+      if (res.err) {
+        logEvent(`Telemetry chunk error: ${res.err}`, true);
+        return;
+      }
+      if (!res.done) {
+        if (res.progress) {
+          $("chunkBadge").textContent = `Receiving ${res.progress}...`;
+          $("chunkBadge").className = "badge warn";
+        }
+        return;
+      }
+      try {
+        const parsed = JSON.parse(res.text);
+        state.lastJsonStr = JSON.stringify(parsed, null, 2);
+        $("rawJson").textContent = state.lastJsonStr;
+        if (Array.isArray(parsed)) {
+          renderFleet(parsed, res.total);
+          logEvent(`Telemetry msg #${res.msgId}: ${parsed.length} node(s), ${res.text.length} B (${res.total} chunk)`);
+        }
+      } catch (e) {
+        logEvent(`Telemetry JSON error: ${e.message}`, true);
+        $("rawJson").textContent = res.text;
+      }
+    }
+
+    function handleDiagPacket(dataView) {
+      const res = diagAssembler.feed(dataView);
+      if (res.err || !res.done) return;
+      try {
+        const d = JSON.parse(res.text);
+        $("diagStreamBadge").textContent = `Diag @ ${new Date().toLocaleTimeString()}`;
+        $("diagStreamBadge").className = "badge ok";
+
+        if (d.lora) {
+          $("dgLoraTx").textContent = `${d.lora.tx_ok} / ${d.lora.tx_fail} / rc=${d.lora.last_tx_rc}`;
+          $("dgLoraRx").textContent = `${d.lora.rx_ok} / ${d.lora.rx_crc} / ${d.lora.rx_bad} / irq=${d.lora.dio1}`;
+          $("dgLoraSig").textContent = d.lora.rx_ok > 0
+            ? `${d.lora.rssi} dBm / ${Number(d.lora.snr).toFixed(1)} dB`
+            : "none yet";
+        }
+        if (d.ble) {
+          $("dgBle").textContent = `${d.ble.adv} / ${d.ble.tx} / ${d.ble.rx} / ${d.ble.bad}`;
+        }
+        if (d.gps) {
+          $("dgGps").textContent = `${d.gps.bytes} B / crc=${d.gps.crc_err}`;
+        }
+        $("dgSys").textContent = `${d.uptime_s}s / ${d.heap_kb} KB`;
+
+        const tbody = $("peerDiagBody");
+        tbody.innerHTML = "";
+        const peers = Array.isArray(d.peers) ? d.peers : [];
+        if (peers.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="8" class="muted">No peers recorded yet.</td></tr>`;
+          return;
+        }
+        for (const p of peers) {
+          const st = String(p.state || "OFFLINE");
+          const cls = st === "BLE" ? "ble" : (st === "LORA" ? "lora" : (st === "MISSING" ? "missing" : "offline"));
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td class="mono"><b>${p.id_short || "--"}</b></td>
+            <td>${p.is_master ? "MSTR" : "SLAV"}</td>
+            <td><span class="badge ${cls}">${st}</span></td>
+            <td class="mono">${p.ble_age_s >= 0 ? p.ble_age_s + "s" : "--"}</td>
+            <td class="mono">${p.lora_age_s >= 0 ? p.lora_age_s + "s" : "--"}</td>
+            <td class="mono">${p.rssi} dBm</td>
+            <td>${p.fix ? "FIX" : "NO"}</td>
+            <td>${p.bat}%</td>
+          `;
+          tbody.appendChild(tr);
+        }
+      } catch (e) {
+        logEvent(`Diag JSON error: ${e.message}`, true);
+      }
+    }
+
+    function applyConfigFieldsToUi(cfg) {
+      if (cfg.net_id) $("inpNetId").value = cfg.net_id;
+      if (cfg.report_interval_ms) $("inpInterval").value = cfg.report_interval_ms;
+      if (cfg.lora_tx_power_dbm !== undefined) $("inpTxPower").value = cfg.lora_tx_power_dbm;
+      if (cfg.lora_freq_hz) $("inpFreq").value = cfg.lora_freq_hz;
+    }
+
+    function applyDevInfoToUi(info) {
+      $("stNameRole").textContent = `${info.name || "--"} (${info.role || "--"})`;
+      $("stBat").textContent = `${info.battery ?? "--"}% (${info.vbat_mv ?? "--"} mV)`;
+      $("stGps").textContent = info.gps_fix ? `FIX (${info.sats ?? 0} sats)` : `NO FIX (${info.sats ?? 0} sats)`;
+      $("stLora").textContent = `${info.lora_mode || "AUTO"} / ${info.lora_state || "--"}`;
+      $("stPeers").textContent = `${info.ble_peers ?? 0} / ${info.lora_peers ?? 0} / ${info.missing_peers ?? 0}`;
+      $("stId").textContent = info.id || "--";
+      if (info.lora_tx_ok !== undefined) {
+        $("dgLoraTx").textContent = `${info.lora_tx_ok} / ${info.lora_tx_fail ?? 0}`;
+      }
+    }
+
+    async function readConfig() {
+      if (!state.chConfig) return;
+      const dv = await state.chConfig.readValue();
+      const text = decoder.decode(dv);
+      logEvent(`Config READ: ${text}`);
+      try { applyConfigFieldsToUi(JSON.parse(text)); } catch {}
+    }
+
+    async function readDevInfo() {
+      if (!state.chDevInfo) return;
+      const dv = await state.chDevInfo.readValue();
+      const text = decoder.decode(dv);
+      logEvent(`DevInfo READ: ${text}`);
+      try { applyDevInfoToUi(JSON.parse(text)); } catch {}
+    }
+
+    async function writeConfig(obj) {
+      if (!state.chConfig) return;
+      const payload = JSON.stringify(obj);
+      logEvent(`Config WRITE: ${payload}`);
+      await state.chConfig.writeValue(encoder.encode(payload));
+    }
+
+    async function connect(scanAll) {
+      if (!navigator.bluetooth) {
+        alert("Web Bluetooth is not supported in this browser. On Android use Chrome; on iOS use the Bluefy app.");
+        return;
+      }
+      try {
+        telemAssembler.reset();
+        diagAssembler.reset();
+        const opts = scanAll
+          ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
+          : { filters: [{ services: [SERVICE_UUID] }], optionalServices: [SERVICE_UUID] };
+
+        logEvent(scanAll ? "Scanning all BLE devices..." : "Scanning for Kompi service...");
+        const dev = await navigator.bluetooth.requestDevice(opts);
+        state.device = dev;
+
+        dev.addEventListener("gattserverdisconnected", () => {
+          logEvent("Disconnected from device", true);
+          setConnectedUi(false);
+        });
+
+        logEvent(`Connecting to ${dev.name || dev.id}...`);
+        state.server = await dev.gatt.connect();
+        const svc = await state.server.getPrimaryService(SERVICE_UUID);
+
+        state.chTelemetry = await svc.getCharacteristic(CHAR_TELEMETRY_UUID);
+        state.chConfig = await svc.getCharacteristic(CHAR_CONFIG_UUID);
+        state.chDevInfo = await svc.getCharacteristic(CHAR_DEVINFO_UUID);
+        try {
+          state.chDiag = await svc.getCharacteristic(CHAR_DIAG_UUID);
+        } catch {
+          state.chDiag = null;
+          logEvent("Note: Node firmware has no 7a1f0005 diag char (reflash latest firmware for full diagnostics)", true);
+        }
+
+        state.chTelemetry.addEventListener("characteristicvaluechanged", (e) => handleTelemetryPacket(e.target.value));
+        state.chConfig.addEventListener("characteristicvaluechanged", (e) => {
+          const txt = decoder.decode(e.target.value);
+          logEvent(`Config ACK: ${txt}`);
+          try { applyConfigFieldsToUi(JSON.parse(txt)); } catch {}
+        });
+        state.chDevInfo.addEventListener("characteristicvaluechanged", (e) => {
+          try { applyDevInfoToUi(JSON.parse(decoder.decode(e.target.value))); } catch {}
+        });
+
+        await state.chTelemetry.startNotifications();
+        await state.chConfig.startNotifications();
+        await state.chDevInfo.startNotifications();
+
+        if (state.chDiag) {
+          state.chDiag.addEventListener("characteristicvaluechanged", (e) => handleDiagPacket(e.target.value));
+          await state.chDiag.startNotifications();
+        }
+
+        setConnectedUi(true, dev.name || "Kompi");
+        if (!state.chDiag) $("btnRefreshDiag").disabled = true;
+        logEvent("Subscribed to GATT notifications");
+
+        await readDevInfo();
+        await readConfig();
+
+        if ($("chkAutoTime").checked) {
+          await writeConfig({ epoch_ms: Date.now() });
+        }
+        await writeConfig({ request_snapshot: true, request_diag: true });
+      } catch (err) {
+        logEvent(`BLE Error: ${err.message || err}`, true);
+        setConnectedUi(false);
+      }
+    }
+
+    function disconnect() {
+      if (state.device && state.device.gatt && state.device.gatt.connected) {
+        state.device.gatt.disconnect();
+      }
+      setConnectedUi(false);
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      const hint = $("bleSupportHint");
+      if (!window.isSecureContext) {
+        hint.textContent = "Insecure context (HTTP). Serve over HTTPS or localhost for Web Bluetooth.";
+        hint.style.color = "#fca5a5";
+      } else if (!navigator.bluetooth) {
+        hint.textContent = "Web Bluetooth missing. Use Chrome on Android or Bluefy browser on iOS.";
+        hint.style.color = "#fde68a";
+      } else {
+        hint.textContent = "Web Bluetooth ready.";
+        hint.style.color = "#86efac";
+      }
+
+      initMap();
+
+      $("btnConnect").onclick = () => connect(false);
+      $("btnConnectAll").onclick = () => connect(true);
+      $("btnDisconnect").onclick = disconnect;
+      $("btnRefreshInfo").onclick = () => readDevInfo().catch((e) => logEvent(e.message, true));
+      $("btnRefreshDiag").onclick = () => writeConfig({ request_diag: true }).catch((e) => logEvent(e.message, true));
+      $("btnReadCfg").onclick = () => readConfig().catch((e) => logEvent(e.message, true));
+
+      $("btnAllLoraOnly").onclick = () => writeConfig({ broadcast_lora_mode: "LORA_ONLY" }).catch((e) => logEvent(e.message, true));
+      $("btnAllForceLora").onclick = () => writeConfig({ broadcast_lora_mode: "FORCE_ON" }).catch((e) => logEvent(e.message, true));
+      $("btnAllAuto").onclick = () => writeConfig({ broadcast_lora_mode: "AUTO" }).catch((e) => logEvent(e.message, true));
+
+      $("btnRoleMaster").onclick = () => writeConfig({ role: "MASTER" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
+      $("btnRoleSlave").onclick = () => writeConfig({ role: "SLAVE" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
+      $("btnLoraAuto").onclick = () => writeConfig({ lora_mode: "AUTO" }).catch((e) => logEvent(e.message, true));
+      $("btnLoraOn").onclick = () => writeConfig({ lora_mode: "FORCE_ON" }).catch((e) => logEvent(e.message, true));
+      $("btnLoraOnly").onclick = () => writeConfig({ lora_mode: "LORA_ONLY" }).catch((e) => logEvent(e.message, true));
+      $("btnLoraTxTest").onclick = () => writeConfig({ lora_tx_test: true }).catch((e) => logEvent(e.message, true));
+      $("btnSnapshot").onclick = () => writeConfig({ request_snapshot: true }).catch((e) => logEvent(e.message, true));
+      $("btnSyncTime").onclick = () => writeConfig({ epoch_ms: Date.now() }).catch((e) => logEvent(e.message, true));
+      $("btnReboot").onclick = () => writeConfig({ reboot: true }).catch((e) => logEvent(e.message, true));
+
+      $("btnApplyCfg").onclick = () => {
+        writeConfig({
+          net_id: $("inpNetId").value.trim().toUpperCase(),
+          report_interval_ms: Number($("inpInterval").value),
+          lora_tx_power_dbm: Number($("inpTxPower").value),
+          lora_freq_hz: Number($("inpFreq").value),
+        }).catch((e) => logEvent(e.message, true));
+      };
+
+      $("btnFitMap").onclick = () => {
+        if (!state.mapReady || state.markers.size === 0) return;
+        const pts = Array.from(state.markers.values()).map((m) => m.getLatLng());
+        state.map.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
+      };
+
+      $("btnCopyJson").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(state.lastJsonStr);
+          logEvent("Copied JSON to clipboard");
+        } catch {
+          logEvent("Clipboard copy blocked by browser", true);
+        }
+      };
+
+      $("btnClearLog").onclick = () => { $("eventLog").innerHTML = ""; };
+    });
+  </script>
+</body>
+</html>

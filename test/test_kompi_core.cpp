@@ -1,0 +1,385 @@
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "ble_chunker.h"
+#include "config.h"
+#include "protocol.h"
+#include "tracker_engine.h"
+
+namespace {
+
+void testPacketCodecAndValidation() {
+    kompi::MeshPacket tx{};
+    tx.magic_ver = kompi::PKT_MAGIC_TELEMETRY;
+    tx.setTtl(4);
+    tx.setFlags(false, true, false);
+    tx.seq = 42;
+    const uint8_t mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    std::memcpy(tx.node_id, mac, 6);
+    tx.lat_e7 = -274697710;   // -27.469771
+    tx.lon_e7 = 1530251240;   // 153.025124
+    tx.battery = 87;
+    tx.ts_sec = 1764240000U;
+    tx.net_id = 0x4B50;
+
+    uint8_t wire[kompi::MESH_PACKET_SIZE];
+    kompi::encodePacket(tx, wire);
+
+    kompi::MeshPacket rx{};
+    assert(kompi::decodeAndValidatePacket(wire, sizeof(wire), 0x4B50, rx));
+    assert(rx.magic_ver == kompi::PKT_MAGIC_TELEMETRY);
+    assert(rx.ttl() == 4);
+    assert(!rx.isMaster());
+    assert(rx.isGpsValid());
+    assert(!rx.isViaLora());
+    assert(rx.seq == 42);
+    assert(std::memcmp(rx.node_id, mac, 6) == 0);
+    assert(rx.lat_e7 == -274697710);
+    assert(rx.lon_e7 == 1530251240);
+    assert(rx.battery == 87);
+    assert(rx.ts_sec == 1764240000U);
+    assert(rx.net_id == 0x4B50);
+
+    // Wrong net_id rejected
+    assert(!kompi::decodeAndValidatePacket(wire, sizeof(wire), 0x1234, rx));
+
+    // Corrupted byte rejected via CRC-16
+    wire[10] ^= 0x01;
+    assert(!kompi::decodeAndValidatePacket(wire, sizeof(wire), 0x4B50, rx));
+
+    // Wrong length rejected
+    assert(!kompi::decodeAndValidatePacket(wire, sizeof(wire) - 1, 0x4B50, rx));
+
+    std::printf("[PASS] testPacketCodecAndValidation\n");
+}
+
+void testMacToIdAndGc1109Curve() {
+    const uint8_t mac1[6] = {0x24, 0x6F, 0x28, 0x11, 0x22, 0x33};
+    const uint8_t mac2[6] = {0x24, 0x6F, 0x28, 0x11, 0x22, 0x34};
+    char id1a[33], id1b[33], id2[33];
+    kompi::macToDeviceIdHex(mac1, id1a);
+    kompi::macToDeviceIdHex(mac1, id1b);
+    kompi::macToDeviceIdHex(mac2, id2);
+
+    assert(std::strlen(id1a) == 32);
+    assert(std::strcmp(id1a, id1b) == 0);
+    assert(std::strcmp(id1a, id2) != 0);
+    for (int i = 0; i < 32; ++i) {
+        char c = id1a[i];
+        assert((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'));
+    }
+
+    char suf[5];
+    kompi::macToShortSuffix(mac1, suf);
+    assert(std::strcmp(suf, "2233") == 0);
+
+    // Heltec V4 GC1109 curve verification:
+    // p=22 -> floor(0.0004*10648 - 0.011*484 + 1.0866*22 - 11.365) = floor(11.4754) = 11
+    // p=27 -> floor(0.0004*19683 - 0.011*729 + 1.0866*27 - 11.365) = floor(17.8274) = 17
+    // p=28 -> floor(0.0004*21952 - 0.011*784 + 1.0866*28 - 11.365) = floor(19.2166) = 19
+    assert(kompi::gc1109TargetDbmToSx1262Power(22) == 11);
+    assert(kompi::gc1109TargetDbmToSx1262Power(27) == 17);
+    assert(kompi::gc1109TargetDbmToSx1262Power(28) == 19);
+    assert(kompi::gc1109TargetDbmToSx1262Power(0) == -9);
+    assert(kompi::gc1109TargetDbmToSx1262Power(35) == 20);
+
+    // Heltec V4.3 KCT8103L curve verification:
+    assert(kompi::kct8103lTargetDbmToSx1262Power(22) == 9);
+    assert(kompi::kct8103lTargetDbmToSx1262Power(27) == 16);
+    assert(kompi::kct8103lTargetDbmToSx1262Power(28) == 21);
+    assert(kompi::kct8103lTargetDbmToSx1262Power(0) == -9);
+    assert(kompi::kct8103lTargetDbmToSx1262Power(35) == 22);
+
+    std::printf("[PASS] testMacToIdAndGc1109Curve\n");
+}
+
+void testSeenCacheAndFloodRelay() {
+    kompi::SeenCache cache;
+    const uint8_t macA[6] = {1, 2, 3, 4, 5, 6};
+    assert(!cache.hasSeen(macA, 1, 1000));
+    cache.record(macA, 1, 1000);
+    assert(cache.hasSeen(macA, 1, 10000));
+    assert(!cache.hasSeen(macA, 2, 10000));
+    assert(!cache.hasSeen(macA, 1, 32000));  // expired after 30s
+
+    // Multi-hop relay TTL decrement and stop at TTL=0
+    const uint8_t relayMac[6] = {0x10, 0x00, 0x00, 0x00, 0x00, 0x01};
+    const uint8_t peerMac[6] = {0x20, 0x00, 0x00, 0x00, 0x00, 0x02};
+    kompi::TrackerEngine relayNode;
+    kompi::TrackerConfig cfg{};
+    cfg.role = kompi::DeviceRole::SLAVE;
+    relayNode.init(relayMac, cfg, 0);
+
+    kompi::MeshPacket p{};
+    p.magic_ver = kompi::PKT_MAGIC_TELEMETRY;
+    p.setTtl(2);
+    p.setFlags(false, true, false);
+    p.seq = 7;
+    std::memcpy(p.node_id, peerMac, 6);
+    p.net_id = cfg.netId;
+
+    auto act1 = relayNode.onRxBlePacket(p, -65, 1000);
+    assert(act1.shouldRelay);
+    assert(act1.relayPkt.ttl() == 1);
+
+    // Duplicate dropped
+    auto actDup = relayNode.onRxBlePacket(p, -65, 2000);
+    assert(!actDup.shouldRelay);
+
+    // TTL=0 is accepted but not relayed further
+    p.seq = 8;
+    p.setTtl(0);
+    auto actZero = relayNode.onRxBlePacket(p, -65, 3000);
+    assert(!actZero.shouldRelay);
+
+    std::printf("[PASS] testSeenCacheAndFloodRelay\n");
+}
+
+void testSlaveAndMultiMasterFailoverAndJson() {
+    const uint8_t m1Mac[6] = {0xAA, 0x00, 0x00, 0x00, 0x00, 0x01};
+    const uint8_t m2Mac[6] = {0xAA, 0x00, 0x00, 0x00, 0x00, 0x02};
+    const uint8_t s1Mac[6] = {0xBB, 0x00, 0x00, 0x00, 0x00, 0x01};
+
+    kompi::TrackerConfig mCfg{};
+    mCfg.role = kompi::DeviceRole::MASTER;
+    kompi::TrackerConfig sCfg{};
+    sCfg.role = kompi::DeviceRole::SLAVE;
+
+    kompi::TrackerEngine master1, master2, slave1;
+    master1.init(m1Mac, mCfg, 0);
+    master2.init(m2Mac, mCfg, 0);
+    slave1.init(s1Mac, sCfg, 0);
+
+    kompi::GpsFix m1Fix{true, -27.470000, 153.020000, 1764240000000ULL, 9};
+    kompi::GpsFix m2Fix{true, -27.471000, 153.021000, 1764240000000ULL, 8};
+    kompi::GpsFix s1Fix{true, 43.123456, 0.123456, 1764240000000ULL, 7};
+
+    // t=0: Master1 emits beacon; Slave1 emits BLE; Master1 receives Slave1 via BLE.
+    auto m1Tick0 = master1.tick(0, m1Fix, 90);
+    assert(m1Tick0.sendBleSelf);
+    assert(!m1Tick0.masterWantLoraRx);
+
+    auto s1Tick0 = slave1.tick(0, s1Fix, 87);
+    assert(s1Tick0.sendBleSelf);
+    assert(!s1Tick0.slaveLoraFallbackActive);
+
+    // Slave1 hears Master1 beacon at t=100ms
+    slave1.onRxBlePacket(m1Tick0.bleSelfPkt, -55, 100);
+    // Master1 hears Slave1 at t=200ms
+    master1.onRxBlePacket(s1Tick0.bleSelfPkt, -58, 200);
+    assert(master1.peerCounts().bleActive == 1);
+    assert(!master1.tick(5000, m1Fix, 90).masterWantLoraRx);
+
+    // t=21000ms (>20s with no BLE between Master1 and Slave1):
+    // Slave1 goes out of BLE range -> activates LoRa TX fallback
+    auto s1TickLost = slave1.tick(21000, s1Fix, 87, 0);
+    assert(s1TickLost.slaveLoraFallbackActive);
+    assert(s1TickLost.sendLoraSelf);
+    assert(s1TickLost.loraSelfPkt.isViaLora());
+
+    // Master1 detects missing Slave1 (>20s since last BLE) -> enables LoRa RX
+    auto m1TickLost = master1.tick(21000, m1Fix, 90);
+    assert(m1TickLost.masterWantLoraRx);
+    assert(master1.peerCounts().missingBle == 1);
+
+    // Master1 receives Slave1 packet over LoRa -> marks ACTIVE_LORA & relays via BLE mesh to Master2
+    auto loraRxAct = master1.onRxLoraPacket(s1TickLost.loraSelfPkt, -108, 6.5f, 21200);
+    assert(loraRxAct.shouldRelay);
+    assert(loraRxAct.relayPkt.isViaLora());
+    assert(master1.peerCounts().loraActive == 1);
+
+    // Master2 receives the BLE-relayed LoRa packet from Master1
+    master2.onRxBlePacket(loraRxAct.relayPkt, -50, 21250);
+    assert(master2.peerCounts().loraActive == 1);
+
+    // Verify Master2 JSON array output matches json-format.json schema
+    std::string jsonArr;
+    master2.tick(25000, m2Fix, 95);
+    master2.serializeFleetJson(jsonArr);
+    assert(jsonArr.front() == '[' && jsonArr.back() == ']');
+    assert(jsonArr.find("\"v\":1") != std::string::npos);
+    assert(jsonArr.find(slave1.selfIdHex()) != std::string::npos);
+    assert(jsonArr.find("\"lat\":43.123456") != std::string::npos);
+    assert(jsonArr.find("\"lon\":0.123456") != std::string::npos);
+    assert(jsonArr.find("\"battery\":87") != std::string::npos);
+    assert(jsonArr.find("\"timestamp\":1764240000000") != std::string::npos);
+
+    // Recovery: Slave1 walks back into BLE range and hears Master1 beacon at t=30000ms
+    auto m1TickRec = master1.tick(30000, m1Fix, 90);
+    slave1.onRxBlePacket(m1TickRec.bleSelfPkt, -52, 30100);
+    auto s1TickRec = slave1.tick(30150, s1Fix, 87, 0);
+    assert(!s1TickRec.slaveLoraFallbackActive);
+    assert(!s1TickRec.sendLoraSelf);
+
+    // Master1 hears Slave1 over BLE again -> Slave1 returns to ACTIVE_BLE -> LoRa RX turns OFF
+    master1.onRxBlePacket(s1TickRec.bleSelfPkt, -54, 30200);
+    auto m1TickRec2 = master1.tick(30300, m1Fix, 90);
+    assert(!m1TickRec2.masterWantLoraRx);
+    assert(master1.peerCounts().bleActive == 1);
+    assert(master1.peerCounts().loraActive == 0);
+    assert(master1.peerCounts().missingBle == 0);
+
+    std::printf("[PASS] testSlaveAndMultiMasterFailoverAndJson\n");
+}
+
+void testBleChunkingAndReassembly20Nodes() {
+    // Build a 20-node fleet JSON array (~2.6 KB)
+    kompi::TrackerEngine master;
+    kompi::TrackerConfig mCfg{};
+    mCfg.role = kompi::DeviceRole::MASTER;
+    const uint8_t mMac[6] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
+    master.init(mMac, mCfg, 0);
+
+    for (uint8_t i = 1; i <= 19; ++i) {
+        kompi::MeshPacket p{};
+        p.magic_ver = kompi::PKT_MAGIC_TELEMETRY;
+        p.setTtl(3);
+        p.setFlags(false, true, false);
+        p.seq = 1;
+        p.node_id[0] = 0xCC;
+        p.node_id[5] = i;
+        p.lat_e7 = -274700000 + i * 1000;
+        p.lon_e7 = 1530200000 + i * 1000;
+        p.battery = static_cast<uint8_t>(50 + i);
+        p.ts_sec = 1764240000U + i;
+        p.net_id = mCfg.netId;
+        master.onRxBlePacket(p, -60, 100 + i);
+    }
+
+    kompi::GpsFix fix{true, -27.470000, 153.020000, 1764240000000ULL, 10};
+    master.tick(5000, fix, 88);
+
+    std::string payload;
+    master.serializeFleetJson(payload);
+    assert(payload.size() > 2000);
+
+    // Test both minimum MTU (23) and preferred MTU (517)
+    const uint16_t mtus[2] = {23, 517};
+    for (uint16_t mtu : mtus) {
+        std::vector<std::vector<uint8_t>> chunks;
+        assert(kompi::splitIntoChunks(7, payload, mtu, chunks));
+        assert(chunks.size() > 1);
+
+        kompi::ChunkReassembler reasm;
+        std::string out;
+        bool done = false;
+        for (size_t i = 0; i < chunks.size(); ++i) {
+            assert(chunks[i].size() <= static_cast<size_t>(mtu - 3));
+            done = reasm.feed(chunks[i].data(), chunks[i].size(), out);
+            if (i + 1 < chunks.size()) {
+                assert(!done);
+            }
+        }
+    assert(done);
+    assert(out == payload);
+    }
+
+    std::printf("[PASS] testBleChunkingAndReassembly20Nodes\n");
+}
+
+void testForceLoraLoraOnlyAndControlBroadcast() {
+    const uint8_t mMac[6] = {0xAA, 0x00, 0x00, 0x00, 0x00, 0x10};
+    const uint8_t sMac[6] = {0xBB, 0x00, 0x00, 0x00, 0x00, 0x20};
+
+    kompi::TrackerConfig mCfg{};
+    mCfg.role = kompi::DeviceRole::MASTER;
+    kompi::TrackerConfig sCfg{};
+    sCfg.role = kompi::DeviceRole::SLAVE;
+
+    kompi::TrackerEngine master, slave;
+    master.init(mMac, mCfg, 0);
+    slave.init(sMac, sCfg, 0);
+
+    kompi::GpsFix sFix{true, -26.722148, 153.062460, 1764240000000ULL, 6};
+    kompi::GpsFix mFix{true, -26.722000, 153.062000, 1764240000000ULL, 7};
+
+    // Master broadcasts LORA_ONLY control packet over BLE mesh
+    kompi::MeshPacket ctrl = master.buildControlPacket(
+        kompi::CTRL_CMD_SET_LORA_MODE,
+        static_cast<uint8_t>(kompi::LoraModeConfig::LORA_ONLY),
+        KOMPI_MESH_MAX_TTL,
+        1000);
+    uint8_t wire[kompi::MESH_PACKET_SIZE];
+    kompi::encodePacket(ctrl, wire);
+    kompi::MeshPacket decodedCtrl{};
+    assert(kompi::decodeAndValidatePacket(wire, sizeof(wire), mCfg.netId, decodedCtrl));
+
+    auto sCtrlAct = slave.onRxBlePacket(decodedCtrl, -45, 1050);
+    assert(sCtrlAct.controlApplied);
+    assert(sCtrlAct.newLoraMode == kompi::LoraModeConfig::LORA_ONLY);
+    assert(sCtrlAct.shouldRelay);
+
+    // Slave in LORA_ONLY mutes BLE self TX and immediately enables LoRa TX every 5s
+    auto sTick1 = slave.tick(1100, sFix, 88, 0);
+    assert(sTick1.slaveLoraFallbackActive);
+    assert(sTick1.sendLoraSelf);
+    auto sTickBleWindow = slave.tick(5000, sFix, 88, 0);
+    assert(!sTickBleWindow.sendBleSelf);
+    auto sTickLora2 = slave.tick(6100, sFix, 88, 0);
+    assert(sTickLora2.sendLoraSelf);
+
+    // Master in LORA_ONLY ignores direct Slave BLE telemetry, accepts Slave LoRa packet
+    auto mCfgOnly = master.config();
+    mCfgOnly.loraMode = kompi::LoraModeConfig::LORA_ONLY;
+    master.setConfig(mCfgOnly, 1000);
+    assert(master.tick(1100, mFix, 90).masterWantLoraRx);
+
+    kompi::MeshPacket fakeDirectBle{};
+    fakeDirectBle.magic_ver = kompi::PKT_MAGIC_TELEMETRY;
+    fakeDirectBle.setTtl(3);
+    fakeDirectBle.setFlags(false, true, false);
+    fakeDirectBle.seq = 99;
+    std::memcpy(fakeDirectBle.node_id, sMac, 6);
+    fakeDirectBle.net_id = mCfg.netId;
+    master.onRxBlePacket(fakeDirectBle, -40, 1200);
+    assert(master.peerCounts().bleActive == 0);
+
+    auto loraAct = master.onRxLoraPacket(sTick1.loraSelfPkt, -58, 9.5f, 1300);
+    assert(loraAct.shouldRelay);
+    assert(master.peerCounts().loraActive == 1);
+
+    // Verify Diagnostics JSON serialization
+    kompi::DiagnosticsCounters dc{};
+    dc.uptimeS = 42;
+    dc.freeHeapKb = 260;
+    dc.loraStateStr = "RX_ON";
+    dc.loraTxOk = 3;
+    dc.loraRxOk = 1;
+    dc.loraLastRssi = -58;
+    dc.loraLastSnr = 9.5f;
+    std::string diagJson;
+    master.serializeDiagnosticsJson(2300, dc, diagJson);
+    assert(diagJson.find("\"lora_mode\":\"LORA_ONLY\"") != std::string::npos);
+    assert(diagJson.find("\"tx_ok\":3") != std::string::npos);
+    assert(diagJson.find("\"state\":\"LORA\"") != std::string::npos);
+    assert(diagJson.find("\"lora_age_s\":1") != std::string::npos);
+
+    // Master broadcasts AUTO -> Slave returns to AUTO
+    kompi::MeshPacket ctrlAuto = master.buildControlPacket(
+        kompi::CTRL_CMD_SET_LORA_MODE,
+        static_cast<uint8_t>(kompi::LoraModeConfig::AUTO),
+        KOMPI_MESH_MAX_TTL,
+        7000);
+    auto sAutoAct = slave.onRxBlePacket(ctrlAuto, -45, 7050);
+    assert(sAutoAct.controlApplied);
+    assert(sAutoAct.newLoraMode == kompi::LoraModeConfig::AUTO);
+
+    std::printf("[PASS] testForceLoraLoraOnlyAndControlBroadcast\n");
+}
+
+}  // namespace
+
+int main() {
+    testPacketCodecAndValidation();
+    testMacToIdAndGc1109Curve();
+    testSeenCacheAndFloodRelay();
+    testSlaveAndMultiMasterFailoverAndJson();
+    testBleChunkingAndReassembly20Nodes();
+    testForceLoraLoraOnlyAndControlBroadcast();
+    std::printf("ALL KOMPI CORE TESTS PASSED!\n");
+    return 0;
+}
