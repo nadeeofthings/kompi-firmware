@@ -47,6 +47,7 @@ class KompiServerCallbacks : public NimBLEServerCallbacks {
 
     void onMTUChange(uint16_t MTU, ble_gap_conn_desc* desc) override {
         (void)desc;
+        Serial.printf("[BLE] Peer MTU updated: %u\n", static_cast<unsigned>(MTU));
         if (gPhoneGattRef) {
             gPhoneGattRef->updateNegotiatedMtu(MTU);
         }

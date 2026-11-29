@@ -53,7 +53,20 @@ class OtaCtrlCallbacks : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pCharacteristic) override {
         if (!gOtaInstance || !gInstance) return;
         std::string val = pCharacteristic->getValue();
+        Serial.printf("[OTA-CB] ctrl write (%u B, mtu=%u): %s\n",
+                      static_cast<unsigned>(val.size()),
+                      static_cast<unsigned>(gInstance->negotiatedMtu()),
+                      val.c_str());
         gOtaInstance->onControlWrite(val, gInstance->negotiatedMtu());
+    }
+
+    void onSubscribe(
+        NimBLECharacteristic* pCharacteristic,
+        ble_gap_conn_desc* desc,
+        uint16_t subValue) override {
+        (void)pCharacteristic;
+        (void)desc;
+        Serial.printf("[OTA-CB] ctrl subscribe=%u\n", static_cast<unsigned>(subValue));
     }
 };
 
@@ -108,10 +121,10 @@ void BleGattPhone::init(void* nimbleServerPtr, const TrackerConfig& initialCfg, 
     std::vector<uint8_t> emptyChunk = {0, 0, 1, '[', ']'};
     gCharTelemetry->setValue(emptyChunk.data(), emptyChunk.size());
     gCharConfig->setValue(buildConfigJson(initialCfg));
-    gCharDevInfo->setValue("{}");
+    gCharDevInfo->setValue(std::string("{}"));
     std::vector<uint8_t> emptyDiag = {0, 0, 1, '{', '}'};
     gCharDiag->setValue(emptyDiag.data(), emptyDiag.size());
-    gCharOtaCtrl->setValue("{\"state\":\"idle\",\"fw\":\"" KOMPI_FW_VERSION "\"}");
+    gCharOtaCtrl->setValue(std::string("{\"state\":\"idle\",\"fw\":\"" KOMPI_FW_VERSION "\"}"));
 
     svc->start();
 }
@@ -229,7 +242,7 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
     DeserializationError err = deserializeJson(doc, rawJson);
     if (err) {
         if (gCharConfig) {
-            gCharConfig->setValue("{\"ok\":false,\"error\":\"invalid json\"}");
+            gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"invalid json\"}"));
             if (phoneConnected_) gCharConfig->notify();
         }
         return;
@@ -254,7 +267,7 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
             cfgModified = true;
         } else {
             if (gCharConfig) {
-                gCharConfig->setValue("{\"ok\":false,\"error\":\"invalid role\"}");
+                gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"invalid role\"}"));
                 if (phoneConnected_) gCharConfig->notify();
             }
             return;
@@ -292,7 +305,7 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
             cfgModified = true;
         } else {
             if (gCharConfig) {
-                gCharConfig->setValue("{\"ok\":false,\"error\":\"invalid lora_mode\"}");
+                gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"invalid lora_mode\"}"));
                 if (phoneConnected_) gCharConfig->notify();
             }
             return;
@@ -308,7 +321,7 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
             hasBcast = true;
         } else {
             if (gCharConfig) {
-                gCharConfig->setValue("{\"ok\":false,\"error\":\"invalid broadcast_lora_mode\"}");
+                gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"invalid broadcast_lora_mode\"}"));
                 if (phoneConnected_) gCharConfig->notify();
             }
             return;

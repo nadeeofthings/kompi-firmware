@@ -4,8 +4,8 @@
 
 #define KOMPI_FW_MAJOR               0U
 #define KOMPI_FW_MINOR               1U
-#define KOMPI_FW_PATCH               2U
-#define KOMPI_FW_VERSION             "0.1.2"
+#define KOMPI_FW_PATCH               3U
+#define KOMPI_FW_VERSION             "0.1.3"
 #define KOMPI_NODE_INFO_INTERVAL_MS  15000UL
 
 // --- BLE GATT UUIDs (Kompi Custom Service) ---

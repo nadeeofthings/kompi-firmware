@@ -702,8 +702,12 @@
       });
     }
 
+    function decodeCleanText(dataView) {
+      return decoder.decode(dataView).replace(/\0+$/g, "").trim();
+    }
+
     function handleOtaCtrlPacket(dataView) {
-      const txt = decoder.decode(dataView);
+      const txt = decodeCleanText(dataView);
       let msg = null;
       try {
         msg = JSON.parse(txt);
@@ -733,7 +737,7 @@
 
     async function readOtaCtrlStatus() {
       const dv = await state.chOtaCtrl.readValue();
-      return JSON.parse(decoder.decode(dv));
+      return JSON.parse(decodeCleanText(dv));
     }
 
     async function runBleOta() {
@@ -752,22 +756,35 @@
 
       try {
         setOtaUi("Starting...", "warn", 0, "Negotiating OTA session...");
-        const startPromise = waitOtaStatus(3500);
-        await state.chOtaCtrl.writeValueWithResponse(encoder.encode(JSON.stringify({
+        const startPayload = encoder.encode(JSON.stringify({
           cmd: "start",
           size: total,
           crc32: state.ota.crc32Hex,
-        })));
+        }));
 
-        let readyMsg;
-        try {
-          readyMsg = await startPromise;
-        } catch {
-          readyMsg = await readOtaCtrlStatus();
-          logEvent(`OTA start synced via READ: ${JSON.stringify(readyMsg)}`);
+        let readyMsg = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const startPromise = waitOtaStatus(3500);
+          logEvent(`OTA: sending start (${total} B, CRC=${state.ota.crc32Hex}, try ${attempt}/2)`);
+          await state.chOtaCtrl.writeValueWithResponse(startPayload);
+          logEvent("OTA: start write acknowledged");
+
+          try {
+            readyMsg = await startPromise;
+          } catch {
+            readyMsg = await readOtaCtrlStatus();
+            logEvent(`OTA start synced via READ: ${JSON.stringify(readyMsg)}`);
+          }
+          if (readyMsg.state === "ready") break;
+          if (readyMsg.state === "idle" && attempt < 2) {
+            logEvent("OTA still idle after start; retrying start command...", true);
+            await new Promise((r) => setTimeout(r, 250));
+            continue;
+          }
+          break;
         }
-        if (readyMsg.state !== "ready") {
-          throw new Error(readyMsg.code || readyMsg.detail || `Unexpected start reply: ${readyMsg.state}`);
+        if (!readyMsg || readyMsg.state !== "ready") {
+          throw new Error(readyMsg ? (readyMsg.code || readyMsg.detail || `Unexpected start reply: ${readyMsg.state}`) : "No OTA start reply");
         }
 
         const chunkSize = Number(readyMsg.chunk_size) || 240;
@@ -900,7 +917,7 @@
     async function readConfig() {
       if (!state.chConfig) return;
       const dv = await state.chConfig.readValue();
-      const text = decoder.decode(dv);
+      const text = decodeCleanText(dv);
       logEvent(`Config READ: ${text}`);
       try { applyConfigFieldsToUi(JSON.parse(text)); } catch {}
     }
@@ -908,7 +925,7 @@
     async function readDevInfo() {
       if (!state.chDevInfo) return;
       const dv = await state.chDevInfo.readValue();
-      const text = decoder.decode(dv);
+      const text = decodeCleanText(dv);
       logEvent(`DevInfo READ: ${text}`);
       try { applyDevInfoToUi(JSON.parse(text)); } catch {}
     }
@@ -965,12 +982,12 @@
 
         state.chTelemetry.addEventListener("characteristicvaluechanged", (e) => handleTelemetryPacket(e.target.value));
         state.chConfig.addEventListener("characteristicvaluechanged", (e) => {
-          const txt = decoder.decode(e.target.value);
+          const txt = decodeCleanText(e.target.value);
           logEvent(`Config ACK: ${txt}`);
           try { applyConfigFieldsToUi(JSON.parse(txt)); } catch {}
         });
         state.chDevInfo.addEventListener("characteristicvaluechanged", (e) => {
-          try { applyDevInfoToUi(JSON.parse(decoder.decode(e.target.value))); } catch {}
+          try { applyDevInfoToUi(JSON.parse(decodeCleanText(e.target.value))); } catch {}
         });
 
         await state.chTelemetry.startNotifications();
