@@ -4,8 +4,8 @@
 
 #define KOMPI_FW_MAJOR               0U
 #define KOMPI_FW_MINOR               2U
-#define KOMPI_FW_PATCH               0U
-#define KOMPI_FW_VERSION             "0.2.0"
+#define KOMPI_FW_PATCH               1U
+#define KOMPI_FW_VERSION             "0.2.1"
 #define KOMPI_NODE_INFO_INTERVAL_MS  15000UL
 
 #if defined(KOMPI_BOARD_TRACKER_V2)

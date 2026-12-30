@@ -28,9 +28,11 @@ public:
 private:
     bool     rtcSynced_      = false;
     bool     hasFix_         = false;
+    bool     hasAlt_         = false;
     bool     rawEcho_        = false;
     double   lastLat_        = 0.0;
     double   lastLon_        = 0.0;
+    double   lastAltM_       = 0.0;
     uint8_t  lastSats_       = 0;
     char     lineBuf_[96]    = {0};
     size_t   lineLen_        = 0;

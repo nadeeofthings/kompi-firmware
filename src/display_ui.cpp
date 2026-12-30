@@ -3,6 +3,7 @@
 #ifdef ARDUINO
 #include <Arduino.h>
 #include <SPI.h>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include "board_pins.h"
@@ -386,10 +387,16 @@ void DisplayUi::render(
     fbDrawText(4, 19, line, COL_CYAN);
     fbDrawRightText(TFT_W - 3, 19, "v" KOMPI_FW_VERSION, COL_MUTED);
 
-    // Row 2: GPS fix & coordinates
+    // Row 2: GPS fix, coordinates & altitude
     if (gps.valid) {
-        snprintf(line, sizeof(line), "GPS:%us %.2f,%.2f",
-                 static_cast<unsigned>(gps.sats), gps.lat, gps.lon);
+        if (gps.altValid) {
+            snprintf(line, sizeof(line), "G:%u %.2f,%.2f %ldm",
+                     static_cast<unsigned>(gps.sats), gps.lat, gps.lon,
+                     static_cast<long>(std::lround(gps.altM)));
+        } else {
+            snprintf(line, sizeof(line), "GPS:%us %.2f,%.2f",
+                     static_cast<unsigned>(gps.sats), gps.lat, gps.lon);
+        }
         fbDrawText(4, 32, line, COL_GREEN);
     } else {
         snprintf(line, sizeof(line), "GPS:WAIT (%u sats)",

@@ -41,6 +41,8 @@ struct GpsFix {
     double   lon         = 0.0;
     uint64_t timestampMs = 0;
     uint8_t  sats        = 0;
+    bool     altValid    = false;
+    double   altM        = 0.0;
 };
 
 struct PeerEntry {
@@ -50,8 +52,10 @@ struct PeerEntry {
     char      shortSuf[5]  = {0};
     bool      isMaster     = false;
     bool      gpsValid     = false;
-    int32_t   latE7        = 0;
-    int32_t   lonE7        = 0;
+    int32_t   latE6        = 0;
+    int32_t   lonE6        = 0;
+    bool      altValid     = false;
+    int16_t   altHalfM     = 0;
     uint8_t   battery      = 0;
     uint32_t  tsSec        = 0;
     uint32_t  lastBleRxMs  = 0;

@@ -9,12 +9,12 @@ namespace kompi {
 
 namespace {
 
-int32_t degToE7(double deg) {
-    return static_cast<int32_t>(std::llround(deg * 1e7));
+int32_t degToE6(double deg) {
+    return static_cast<int32_t>(std::llround(deg * 1e6));
 }
 
-double e7ToDeg(int32_t e7) {
-    return static_cast<double>(e7) / 1e7;
+double e6ToDeg(int32_t e6) {
+    return static_cast<double>(e6) / 1e6;
 }
 
 void appendJsonNodeEntry(
@@ -23,29 +23,40 @@ void appendJsonNodeEntry(
     const char* fwVersion,
     double lat,
     double lon,
+    bool altValid,
+    double altM,
     uint8_t battery,
     uint64_t timestampMs) {
-    char buf[240];
+    char altJson[24];
+    if (altValid) {
+        std::snprintf(altJson, sizeof(altJson), "\"alt\":%.1f", altM);
+    } else {
+        std::snprintf(altJson, sizeof(altJson), "\"alt\":null");
+    }
+
+    char buf[272];
     int n = 0;
     if (fwVersion && fwVersion[0] != '\0') {
         n = std::snprintf(
             buf,
             sizeof(buf),
-            "{\"v\":1,\"fw\":\"%s\",\"id\":\"%s\",\"lat\":%.6f,\"lon\":%.6f,\"battery\":%u,\"timestamp\":%" PRIu64 "}",
+            "{\"v\":1,\"fw\":\"%s\",\"id\":\"%s\",\"lat\":%.6f,\"lon\":%.6f,%s,\"battery\":%u,\"timestamp\":%" PRIu64 "}",
             fwVersion,
             idHex,
             lat,
             lon,
+            altJson,
             static_cast<unsigned>(battery),
             timestampMs);
     } else {
         n = std::snprintf(
             buf,
             sizeof(buf),
-            "{\"v\":1,\"fw\":null,\"id\":\"%s\",\"lat\":%.6f,\"lon\":%.6f,\"battery\":%u,\"timestamp\":%" PRIu64 "}",
+            "{\"v\":1,\"fw\":null,\"id\":\"%s\",\"lat\":%.6f,\"lon\":%.6f,%s,\"battery\":%u,\"timestamp\":%" PRIu64 "}",
             idHex,
             lat,
             lon,
+            altJson,
             static_cast<unsigned>(battery),
             timestampMs);
     }
@@ -72,7 +83,7 @@ void applyNodeInfoToPeer(
     uint32_t nowMs) {
     if (!p) return;
     uint8_t maj = 0, min = 0, pat = 0, hwRev = 0;
-    unpackFirmwareVersion(static_cast<uint32_t>(pkt.lat_e7), maj, min, pat, hwRev);
+    unpackFirmwareVersion(static_cast<uint32_t>(pkt.lat_e6), maj, min, pat, hwRev);
     (void)hwRev;
     formatFirmwareVersion(maj, min, pat, p->fwStr);
     p->hasFw = true;
@@ -234,11 +245,12 @@ MeshPacket TrackerEngine::buildSelfPacket(bool viaLora, uint8_t ttl, const GpsFi
     bool isMaster = (cfg_.role == DeviceRole::MASTER);
     pkt.magic_ver = isMaster ? PKT_MAGIC_MASTER_BEACON : PKT_MAGIC_TELEMETRY;
     pkt.setTtl(ttl);
-    pkt.setFlags(isMaster, gps.valid, viaLora);
+    pkt.setFlags(isMaster, gps.valid, viaLora, gps.altValid);
     pkt.seq = ++txSeq_;
     std::memcpy(pkt.node_id, selfMac_, 6);
-    pkt.lat_e7 = gps.valid ? degToE7(gps.lat) : 0;
-    pkt.lon_e7 = gps.valid ? degToE7(gps.lon) : 0;
+    pkt.lat_e6 = gps.valid ? degToE6(gps.lat) : 0;
+    pkt.lon_e6 = gps.valid ? degToE6(gps.lon) : 0;
+    pkt.alt_half_m = gps.altValid ? altitudeMetersToHalfMeters(gps.altM) : 0;
     pkt.battery = (battery > 100) ? 100 : battery;
     pkt.ts_sec = static_cast<uint32_t>(gps.timestampMs / 1000ULL);
     pkt.net_id = cfg_.netId;
@@ -253,9 +265,10 @@ MeshPacket TrackerEngine::buildNodeInfoPacket(bool viaLora, uint8_t ttl, uint8_t
     pkt.setFlags(cfg_.role == DeviceRole::MASTER, false, viaLora);
     pkt.seq = ++txSeq_;
     std::memcpy(pkt.node_id, selfMac_, 6);
-    pkt.lat_e7 = static_cast<int32_t>(
+    pkt.lat_e6 = static_cast<int32_t>(
         packFirmwareVersion(KOMPI_FW_MAJOR, KOMPI_FW_MINOR, KOMPI_FW_PATCH, KOMPI_HW_REV));
-    pkt.lon_e7 = 0;
+    pkt.lon_e6 = 0;
+    pkt.alt_half_m = 0;
     pkt.battery = (battery > 100) ? 100 : battery;
     pkt.ts_sec = 0;
     pkt.net_id = cfg_.netId;
@@ -270,8 +283,9 @@ MeshPacket TrackerEngine::buildControlPacket(uint8_t cmd, uint8_t arg, uint8_t t
     pkt.setFlags(cfg_.role == DeviceRole::MASTER, false, false);
     pkt.seq = ++txSeq_;
     std::memcpy(pkt.node_id, selfMac_, 6);
-    pkt.lat_e7 = static_cast<int32_t>((static_cast<uint32_t>(arg) << 8) | cmd);
-    pkt.lon_e7 = 0;
+    pkt.lat_e6 = static_cast<int32_t>((static_cast<uint32_t>(arg) << 8) | cmd);
+    pkt.lon_e6 = 0;
+    pkt.alt_half_m = 0;
     pkt.battery = 0;
     pkt.ts_sec = 0;
     pkt.net_id = cfg_.netId;
@@ -290,8 +304,8 @@ RxAction TrackerEngine::onRxBlePacket(const MeshPacket& pkt, int16_t rssi, uint3
     seenCache_.record(pkt.node_id, pkt.seq, nowMs);
 
     if (pkt.magic_ver == PKT_MAGIC_CONTROL) {
-        uint8_t cmd = static_cast<uint8_t>(static_cast<uint32_t>(pkt.lat_e7) & 0xFFU);
-        uint8_t arg = static_cast<uint8_t>((static_cast<uint32_t>(pkt.lat_e7) >> 8) & 0xFFU);
+        uint8_t cmd = static_cast<uint8_t>(static_cast<uint32_t>(pkt.lat_e6) & 0xFFU);
+        uint8_t arg = static_cast<uint8_t>((static_cast<uint32_t>(pkt.lat_e6) >> 8) & 0xFFU);
         if (cmd == CTRL_CMD_SET_LORA_MODE && arg <= static_cast<uint8_t>(LoraModeConfig::LORA_ONLY)) {
             cfg_.loraMode = static_cast<LoraModeConfig>(arg);
             if (cfg_.loraMode == LoraModeConfig::FORCE_ON || cfg_.loraMode == LoraModeConfig::LORA_ONLY) {
@@ -345,8 +359,12 @@ RxAction TrackerEngine::onRxBlePacket(const MeshPacket& pkt, int16_t rssi, uint3
             p->isMaster = pkt.isMaster();
             p->gpsValid = pkt.isGpsValid();
             if (pkt.isGpsValid() || !p->gpsValid) {
-                p->latE7 = pkt.lat_e7;
-                p->lonE7 = pkt.lon_e7;
+                p->latE6 = pkt.lat_e6;
+                p->lonE6 = pkt.lon_e6;
+            }
+            if (pkt.isAltValid() || !p->altValid) {
+                p->altValid = pkt.isAltValid();
+                p->altHalfM = pkt.alt_half_m;
             }
             p->battery = pkt.battery;
             if (pkt.ts_sec > 0 || p->tsSec == 0) {
@@ -386,8 +404,8 @@ RxAction TrackerEngine::onRxLoraPacket(const MeshPacket& pkt, int16_t rssi, floa
     if (pkt.magic_ver == PKT_MAGIC_CONTROL) {
         if (!seenCache_.hasSeen(pkt.node_id, pkt.seq, nowMs)) {
             seenCache_.record(pkt.node_id, pkt.seq, nowMs);
-            uint8_t cmd = static_cast<uint8_t>(static_cast<uint32_t>(pkt.lat_e7) & 0xFFU);
-            uint8_t arg = static_cast<uint8_t>((static_cast<uint32_t>(pkt.lat_e7) >> 8) & 0xFFU);
+            uint8_t cmd = static_cast<uint8_t>(static_cast<uint32_t>(pkt.lat_e6) & 0xFFU);
+            uint8_t arg = static_cast<uint8_t>((static_cast<uint32_t>(pkt.lat_e6) >> 8) & 0xFFU);
             if (cmd == CTRL_CMD_SET_LORA_MODE && arg <= static_cast<uint8_t>(LoraModeConfig::LORA_ONLY)) {
                 cfg_.loraMode = static_cast<LoraModeConfig>(arg);
                 if (cfg_.loraMode == LoraModeConfig::FORCE_ON || cfg_.loraMode == LoraModeConfig::LORA_ONLY) {
@@ -426,8 +444,12 @@ RxAction TrackerEngine::onRxLoraPacket(const MeshPacket& pkt, int16_t rssi, floa
     p->isMaster = pkt.isMaster();
     p->gpsValid = pkt.isGpsValid();
     if (pkt.isGpsValid() || !p->gpsValid) {
-        p->latE7 = pkt.lat_e7;
-        p->lonE7 = pkt.lon_e7;
+        p->latE6 = pkt.lat_e6;
+        p->lonE6 = pkt.lon_e6;
+    }
+    if (pkt.isAltValid() || !p->altValid) {
+        p->altValid = pkt.isAltValid();
+        p->altHalfM = pkt.alt_half_m;
     }
     p->battery = pkt.battery;
     if (pkt.ts_sec > 0 || p->tsSec == 0) {
@@ -441,7 +463,7 @@ RxAction TrackerEngine::onRxLoraPacket(const MeshPacket& pkt, int16_t rssi, floa
     if (!alreadySeen) {
         action.shouldRelay = true;
         action.relayPkt = pkt;
-        action.relayPkt.setFlags(pkt.isMaster(), pkt.isGpsValid(), true);
+        action.relayPkt.setFlags(pkt.isMaster(), pkt.isGpsValid(), true, pkt.isAltValid());
         action.relayPkt.setTtl(KOMPI_MESH_RELAY_TTL_LORA);
     }
     return action;
@@ -581,6 +603,8 @@ void TrackerEngine::serializeFleetJson(
             (selfFwVersion && selfFwVersion[0] != '\0') ? selfFwVersion : KOMPI_FW_VERSION,
             lastSelfGps_.valid ? lastSelfGps_.lat : 0.0,
             lastSelfGps_.valid ? lastSelfGps_.lon : 0.0,
+            lastSelfGps_.altValid,
+            lastSelfGps_.altValid ? lastSelfGps_.altM : 0.0,
             lastSelfBattery_,
             lastSelfGps_.timestampMs);
         first = false;
@@ -598,8 +622,10 @@ void TrackerEngine::serializeFleetJson(
             outJson,
             p.idHex,
             p.hasFw ? p.fwStr : nullptr,
-            p.gpsValid ? e7ToDeg(p.latE7) : 0.0,
-            p.gpsValid ? e7ToDeg(p.lonE7) : 0.0,
+            p.gpsValid ? e6ToDeg(p.latE6) : 0.0,
+            p.gpsValid ? e6ToDeg(p.lonE6) : 0.0,
+            p.altValid,
+            p.altValid ? halfMetersToAltitudeMeters(p.altHalfM) : 0.0,
             p.battery,
             static_cast<uint64_t>(p.tsSec) * 1000ULL);
         first = false;
@@ -614,12 +640,19 @@ void TrackerEngine::serializeDeviceInfoJson(
     const DiagnosticsCounters& c,
     std::string& outJson) const {
     PeerCounts counts = peerCounts();
-    char buf[640];
+    char altJson[24];
+    if (c.gps.altValid) {
+        std::snprintf(altJson, sizeof(altJson), "\"alt\":%.1f", c.gps.altM);
+    } else {
+        std::snprintf(altJson, sizeof(altJson), "\"alt\":null");
+    }
+
+    char buf[672];
     int n = std::snprintf(
         buf,
         sizeof(buf),
         "{\"v\":1,\"id\":\"%s\",\"name\":\"%s\",\"role\":\"%s\",\"fw\":\"%s\",\"board\":\"%s\",\"mtu\":%u,"
-        "\"battery\":%u,\"vbat_mv\":%u,\"gps_fix\":%s,\"sats\":%u,\"gps_bytes\":%lu,"
+        "\"battery\":%u,\"vbat_mv\":%u,\"gps_fix\":%s,\"sats\":%u,%s,\"gps_bytes\":%lu,"
         "\"lora_mode\":\"%s\",\"lora_state\":\"%s\",\"lora_tx_ok\":%lu,\"lora_tx_fail\":%lu,"
         "\"lora_rx_ok\":%lu,\"lora_rx_crc\":%lu,\"lora_rssi\":%d,\"lora_snr\":%.1f,"
         "\"ble_tx\":%lu,\"ble_rx\":%lu,\"ble_peers\":%u,\"lora_peers\":%u,\"missing_peers\":%u}",
@@ -633,6 +666,7 @@ void TrackerEngine::serializeDeviceInfoJson(
         static_cast<unsigned>(c.vbatMv),
         c.gps.valid ? "true" : "false",
         static_cast<unsigned>(c.gps.sats),
+        altJson,
         static_cast<unsigned long>(c.gpsBytes),
         loraModeString(cfg_.loraMode),
         c.loraStateStr ? c.loraStateStr : "IDLE",
@@ -656,12 +690,19 @@ void TrackerEngine::serializeDiagnosticsJson(
     std::string& outJson,
     const char* fwVersion) const {
     outJson.clear();
-    char head[576];
+    char selfAltJson[24];
+    if (c.gps.altValid) {
+        std::snprintf(selfAltJson, sizeof(selfAltJson), "\"alt\":%.1f", c.gps.altM);
+    } else {
+        std::snprintf(selfAltJson, sizeof(selfAltJson), "\"alt\":null");
+    }
+
+    char head[608];
     int hn = std::snprintf(
         head,
         sizeof(head),
         "{\"v\":1,\"fw\":\"%s\",\"uptime_s\":%lu,\"heap_kb\":%lu,\"role\":\"%s\",\"lora_mode\":\"%s\","
-        "\"lora_state\":\"%s\",\"gps\":{\"bytes\":%lu,\"fix\":%s,\"sats\":%u,\"crc_err\":%lu},"
+        "\"lora_state\":\"%s\",\"gps\":{\"bytes\":%lu,\"fix\":%s,\"sats\":%u,%s,\"crc_err\":%lu},"
         "\"ble\":{\"adv\":%lu,\"tx\":%lu,\"rx\":%lu,\"bad\":%lu},"
         "\"lora\":{\"tx_ok\":%lu,\"tx_fail\":%lu,\"last_tx_rc\":%d,\"rx_ok\":%lu,"
         "\"rx_crc\":%lu,\"rx_bad\":%lu,\"dio1\":%lu,\"rssi\":%d,\"snr\":%.1f},\"peers\":[",
@@ -674,6 +715,7 @@ void TrackerEngine::serializeDiagnosticsJson(
         static_cast<unsigned long>(c.gpsBytes),
         c.gps.valid ? "true" : "false",
         static_cast<unsigned>(c.gps.sats),
+        selfAltJson,
         static_cast<unsigned long>(c.gpsCrcErr),
         static_cast<unsigned long>(c.bleAdv),
         static_cast<unsigned long>(c.bleTx),
@@ -709,13 +751,20 @@ void TrackerEngine::serializeDiagnosticsJson(
             std::snprintf(fwJson, sizeof(fwJson), "\"fw\":null");
         }
 
-        char pbuf[256];
+        char pAltJson[24];
+        if (p.altValid) {
+            std::snprintf(pAltJson, sizeof(pAltJson), "\"alt\":%.1f", halfMetersToAltitudeMeters(p.altHalfM));
+        } else {
+            std::snprintf(pAltJson, sizeof(pAltJson), "\"alt\":null");
+        }
+
+        char pbuf[288];
         int pn = std::snprintf(
             pbuf,
             sizeof(pbuf),
             "{\"id_short\":\"%s\",%s,\"state\":\"%s\",\"is_master\":%s,"
             "\"ble_age_s\":%ld,\"lora_age_s\":%ld,\"rssi\":%d,\"fix\":%s,"
-            "\"bat\":%u,\"lat\":%.6f,\"lon\":%.6f}",
+            "\"bat\":%u,\"lat\":%.6f,\"lon\":%.6f,%s}",
             p.shortSuf,
             fwJson,
             peerStateStr(p.state),
@@ -725,8 +774,9 @@ void TrackerEngine::serializeDiagnosticsJson(
             static_cast<int>(p.lastRssi),
             p.gpsValid ? "true" : "false",
             static_cast<unsigned>(p.battery),
-            p.gpsValid ? e7ToDeg(p.latE7) : 0.0,
-            p.gpsValid ? e7ToDeg(p.lonE7) : 0.0);
+            p.gpsValid ? e6ToDeg(p.latE6) : 0.0,
+            p.gpsValid ? e6ToDeg(p.lonE6) : 0.0,
+            pAltJson);
         if (pn > 0) {
             outJson.append(pbuf, static_cast<size_t>(pn));
         }

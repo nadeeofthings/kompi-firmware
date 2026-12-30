@@ -1,7 +1,7 @@
 # Kompi Phone App BLE Communication Specification
 
 **Protocol Version:** `1` (`v: 1`)  
-**Target Hardware:** Heltec WiFi LoRa 32 V4 (ESP32-S3R2 — BLE 5.0 only; Classic Bluetooth / SPP is not supported by ESP32-S3 silicon)
+**Target Hardware:** Heltec Wireless Tracker V2 (`ESP32-S3FN8` — BLE 5.0 only; Classic Bluetooth / SPP is not supported by ESP32-S3 silicon)
 
 ---
 
@@ -18,7 +18,7 @@ Every Kompi node (both **Master** and **Slave**) advertises the Kompi GATT Servi
   *(Note: ASCII `"KOMP"` = `4B 4F 4D 50`, `"I"` = `49`)*
 
 ### Scan Response Manufacturer Metadata (Optional Pre-Connect Preview)
-During connectable advertising windows, the scan response includes Manufacturer Specific Data under **Company ID `0x4B50`** (little-endian bytes `0x50, 0x4B` on the wire) with a 5-byte info payload (`magic = 0x01` distinguishes it from 26-byte mesh frames whose first byte is `0x11` or `0x12`):
+During connectable advertising windows, the scan response includes Manufacturer Specific Data under **Company ID `0x4B50`** (little-endian bytes `0x50, 0x4B` on the wire) with a 5-byte info payload (`magic = 0x01` distinguishes it from 27-byte mesh frames whose first byte is `0x11`..`0x14`):
 
 | Byte | Field | Description |
 |---|---|---|
@@ -88,10 +88,11 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 [
   {
     "v": 1,
-    "fw": "0.1.0",
+    "fw": "0.2.1",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
+    "alt": 42.5,
     "battery": 87,
     "timestamp": 1764240000000
   },
@@ -101,6 +102,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
     "id": "8A3F1C09E12B44D79011223344556677",
     "lat": -27.469771,
     "lon": 153.025124,
+    "alt": null,
     "battery": 74,
     "timestamp": 1764240004000
   }
@@ -110,10 +112,11 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 | Field | Type | Description |
 |---|---|---|
 | `v` | integer | Schema version (`1`). |
-| `fw` | string \| null | Firmware semver string (e.g. `"0.1.2"`). Populated for the connected Master and for `v0.1.2`+ peers once their `PKT_MAGIC_NODE_INFO` (`0x14`) mesh frame arrives; `null` for pre-`0.1.2` peers or before first info frame. |
+| `fw` | string \| null | Firmware semver string (e.g. `"0.2.1"`). Populated for the connected Master and for `v0.1.2`+ peers once their `PKT_MAGIC_NODE_INFO` (`0x14`) mesh frame arrives; `null` for pre-`0.1.2` peers or before first info frame. |
 | `id` | string | 32 uppercase hex characters (`SHA-256(esp32_mac)[0..15]`). Stable per physical device across reboots and Master/Slave role changes. |
 | `lat` | number | Latitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
 | `lon` | number | Longitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
+| `alt` | number \| null | GPS altitude above mean sea level in meters (`0.5 m` mesh resolution, serialized to 1 decimal place). `null` when no 3D GPS altitude fix is available yet. |
 | `battery` | integer | Estimated LiPo battery percentage (`0..100`). |
 | `timestamp` | integer | UTC Unix timestamp in **milliseconds** (`ts_sec * 1000`). `0` if neither GPS UTC nor phone epoch has been synced yet. |
 
@@ -199,12 +202,13 @@ Plain UTF-8 JSON (`READ` / `NOTIFY`), single packet:
   "id": "D41D8CD98F00B204E9800998ECF8427E",
   "name": "KOMPI-M-427E",
   "role": "MASTER",
-  "fw": "0.2.0",
+  "fw": "0.2.1",
   "board": "heltec_wireless_tracker_v2",
   "battery": 87,
   "vbat_mv": 4050,
   "gps_fix": true,
   "sats": 8,
+  "alt": 42.5,
   "lora_state": "IDLE",
   "ble_peers": 6,
   "lora_peers": 1,
@@ -342,7 +346,7 @@ Write UTF-8 JSON commands (must subscribe to `NOTIFY` first):
   ```
   Device prepares `Update.begin(size, U_FLASH)` on `loop()` and notifies:
   ```json
-  {"state": "ready", "chunk_size": 480, "window": 4, "mtu": 517, "max_size": 3342336, "fw": "0.2.0", "board": "heltec_wireless_tracker_v2"}
+  {"state": "ready", "chunk_size": 480, "window": 4, "mtu": 517, "max_size": 3342336, "fw": "0.2.1", "board": "heltec_wireless_tracker_v2"}
   ```
 - **Commit after all bytes sent:**
   ```json

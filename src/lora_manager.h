@@ -34,7 +34,7 @@ public:
     /// Enable or disable continuous RX listening (powers GC1109 FEM on/off automatically).
     void setRxEnabled(bool enable);
 
-    /// Queue non-blocking LoRa TX of a 26-byte MeshPacket.
+    /// Queue non-blocking LoRa TX of a 27-byte MeshPacket.
     bool transmitPacket(const MeshPacket& pkt);
 
     /// Poll DIO1 events; returns true if a valid MeshPacket was received.

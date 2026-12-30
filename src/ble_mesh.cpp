@@ -64,7 +64,7 @@ class KompiScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
 
         if (!dev->haveManufacturerData()) return;
         std::string mfg = dev->getManufacturerData();
-        // Expect 2-byte Company ID (0x4B50 LE: 0x50, 0x4B) + 26-byte MeshPacket
+        // Expect 2-byte Company ID (0x4B50 LE: 0x50, 0x4B) + 27-byte MeshPacket
         if (mfg.size() != (2 + MESH_PACKET_SIZE)) return;
 
         const auto* bytes = reinterpret_cast<const uint8_t*>(mfg.data());
@@ -198,7 +198,7 @@ void BleMeshManager::startMeshBurstAdvertising(const MeshPacket& pkt) {
     mfg[1] = static_cast<uint8_t>((KOMPI_COMPANY_ID >> 8) & 0xFFU);
     encodePacket(pkt, mfg + 2);
 
-    // Non-connectable legacy ADV without Flags fits 30-byte Manufacturer Data within 31-byte limit.
+    // Non-connectable legacy ADV without Flags fits 31-byte Manufacturer Data within 31-byte limit.
     NimBLEAdvertisementData meshAdv;
     meshAdv.setManufacturerData(std::string(reinterpret_cast<const char*>(mfg), sizeof(mfg)));
 

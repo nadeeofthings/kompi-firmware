@@ -112,6 +112,13 @@ void GpsManager::poll() {
         hasFix_ = false;
     }
 
+    if (gGps.altitude.isValid() && gGps.altitude.age() < 10000) {
+        hasAlt_ = true;
+        lastAltM_ = gGps.altitude.meters();
+    } else if (gGps.altitude.age() > 30000) {
+        hasAlt_ = false;
+    }
+
     if (gGps.date.isValid() && gGps.time.isValid() &&
         gGps.date.year() >= 2024 && gGps.time.isUpdated()) {
         uint64_t ms = gpsUtcToEpochMs(
@@ -132,6 +139,8 @@ GpsFix GpsManager::currentFix() const {
     fix.lon = lastLon_;
     fix.sats = lastSats_;
     fix.timestampMs = rtcSynced_ ? getEsp32RtcMs() : 0;
+    fix.altValid = hasAlt_;
+    fix.altM = lastAltM_;
     return fix;
 }
 

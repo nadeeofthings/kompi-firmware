@@ -1,4 +1,6 @@
-# Kompi Firmware Plan — Heltec WiFi LoRa 32 V4 (BLE Mesh + LoRa Fallback GPS Tracker)
+# Kompi Firmware Plan — Heltec Wireless Tracker V2 (BLE Mesh + LoRa Fallback GPS Tracker)
+
+> **Note:** Originally drafted for Heltec WiFi LoRa 32 V4 (`v0.1.x`). Starting in **`v0.2.0`**, Kompi permanently targets the **Heltec Wireless Tracker V2** (see [`README.md`](../README.md) for current V2 hardware pins and [`BLE_APP_PROTOCOL.md`](BLE_APP_PROTOCOL.md) for the live GATT spec).
 
 ## 1. System Architecture Overview
 
@@ -41,22 +43,21 @@ flowchart LR
 
 ## 2. Wire Protocol & JSON Mapping
 
-### Unified 26-Byte Binary Packet (`MeshPacket`)
-Used identically over both BLE Mesh Manufacturer Data and AU915 LoRa frames:
+### Unified 27-Byte Binary Packet (`MeshPacket`)
+Used identically over both BLE Mesh Manufacturer Data (fits exact 31-byte Legacy ADV limit: `2B header + 2B Company ID 0x4B50 + 27B packet`) and AU915 LoRa frames:
 
 | Offset | Field | Size | Type | Description |
 |---|---|---|---|---|
-| 0 | `magic_ver` | 1 B | `uint8_t` | `0x11` = Telemetry, `0x12` = Master Beacon |
-| 1 | `ttl_flags` | 1 B | `uint8_t` | Low nibble `[3:0]`: TTL (`0..4`); Bit 4: `is_master`; Bit 5: `gps_valid`; Bit 6: `via_lora`; Bit 7: reserved |
+| 0 | `magic_ver` | 1 B | `uint8_t` | `0x11` = Telemetry, `0x12` = Master Beacon, `0x13` = Control, `0x14` = Node Info |
+| 1 | `ttl_flags` | 1 B | `uint8_t` | `[3:0]` TTL (`0..4`); Bit 4: `is_master`; Bit 5: `gps_valid`; Bit 6: `via_lora`; Bit 7: `alt_valid` |
 | 2 | `seq` | 1 B | `uint8_t` | Rolling sequence number (`0..255`) |
 | 3 | `node_id` | 6 B | `uint8_t[6]` | ESP32 eFuse MAC address |
-| 9 | `lat_e7` | 4 B | `int32_t` | Latitude × 10⁷ (little-endian) |
-| 13 | `lon_e7` | 4 B | `int32_t` | Longitude × 10⁷ (little-endian) |
-| 17 | `battery` | 1 B | `uint8_t` | Battery percentage (`0..100`) |
-| 18 | `ts_sec` | 4 B | `uint32_t` | UTC Unix epoch in seconds (`0` if unsynced) |
-| 22 | `net_id` | 2 B | `uint16_t` | Fleet/network group ID (default `0x4B50`) |
-| 24 | `crc16` | 2 B | `uint16_t` | CRC-16/CCITT-FALSE over bytes `0..23` |
-| **Total** | | **26 B** | | |
+| 9 | `pos_bat` *(or `arg0`/`arg1`)* | 8 B | `uint64_t` LE | Telemetry/Beacon: bits `[0..27]` `lat_e6` (signed `lat × 10⁶`), bits `[28..56]` `lon_e6` (signed `lon × 10⁶`), bits `[57..63]` `battery` (`0..100`). For `0x13`/`0x14`: two raw 32-bit words (`[9..12]`, `[13..16]`). |
+| 17 | `alt_half_m` *(or `battery`+`rsv`)* | 2 B | `int16_t` LE | Telemetry/Beacon: signed GPS altitude in `0.5 m` units MSL (`-16384.0 .. +16383.5 m`). For `0x13`/`0x14`: byte 17 `battery`, byte 18 `0`. |
+| 19 | `ts_sec` | 4 B | `uint32_t` | UTC Unix epoch in seconds (`0` if unsynced) |
+| 23 | `net_id` | 2 B | `uint16_t` | Fleet/network group ID (default `0x4B50`) |
+| 25 | `crc16` | 2 B | `uint16_t` | CRC-16/CCITT-FALSE over bytes `0..24` |
+| **Total** | | **27 B** | | |
 
 ### Mapping to `json-format.json`
 Masters serialize a JSON array of all tracked devices (including the Master itself and other Masters) to the connected phone:
@@ -64,9 +65,11 @@ Masters serialize a JSON array of all tracked devices (including the Master itse
 [
   {
     "v": 1,
+    "fw": "0.2.1",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
+    "alt": 42.5,
     "battery": 87,
     "timestamp": 1764240000000
   }

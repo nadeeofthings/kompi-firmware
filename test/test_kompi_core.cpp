@@ -15,15 +15,18 @@
 namespace {
 
 void testPacketCodecAndValidation() {
+    assert(kompi::MESH_PACKET_SIZE == 27);
+
     kompi::MeshPacket tx{};
     tx.magic_ver = kompi::PKT_MAGIC_TELEMETRY;
     tx.setTtl(4);
-    tx.setFlags(false, true, false);
+    tx.setFlags(false, true, false, true);
     tx.seq = 42;
     const uint8_t mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
     std::memcpy(tx.node_id, mac, 6);
-    tx.lat_e7 = -274697710;   // -27.469771
-    tx.lon_e7 = 1530251240;   // 153.025124
+    tx.lat_e6 = -27469771;   // -27.469771
+    tx.lon_e6 = 153025124;   // 153.025124
+    tx.alt_half_m = kompi::altitudeMetersToHalfMeters(42.5);
     tx.battery = 87;
     tx.ts_sec = 1764240000U;
     tx.net_id = 0x4B50;
@@ -38,13 +41,55 @@ void testPacketCodecAndValidation() {
     assert(!rx.isMaster());
     assert(rx.isGpsValid());
     assert(!rx.isViaLora());
+    assert(rx.isAltValid());
     assert(rx.seq == 42);
     assert(std::memcmp(rx.node_id, mac, 6) == 0);
-    assert(rx.lat_e7 == -274697710);
-    assert(rx.lon_e7 == 1530251240);
+    assert(rx.lat_e6 == -27469771);
+    assert(rx.lon_e6 == 153025124);
+    assert(rx.alt_half_m == 85);
+    assert(std::fabs(kompi::halfMetersToAltitudeMeters(rx.alt_half_m) - 42.5) < 0.01);
     assert(rx.battery == 87);
     assert(rx.ts_sec == 1764240000U);
     assert(rx.net_id == 0x4B50);
+
+    // Boundary & sign-extension roundtrips (lat, lon, altitude 0.5m steps + clamp)
+    kompi::MeshPacket ext{};
+    ext.magic_ver = kompi::PKT_MAGIC_MASTER_BEACON;
+    ext.setTtl(2);
+    ext.setFlags(true, true, true, true);
+    ext.seq = 99;
+    std::memcpy(ext.node_id, mac, 6);
+    ext.lat_e6 = -90000000;
+    ext.lon_e6 = -180000000;
+    ext.alt_half_m = kompi::altitudeMetersToHalfMeters(-430.5);  // Dead Sea
+    ext.battery = 100;
+    ext.net_id = 0x4B50;
+    kompi::encodePacket(ext, wire);
+    assert(kompi::decodeAndValidatePacket(wire, sizeof(wire), 0x4B50, rx));
+    assert(rx.lat_e6 == -90000000);
+    assert(rx.lon_e6 == -180000000);
+    assert(rx.alt_half_m == -861);
+    assert(std::fabs(kompi::halfMetersToAltitudeMeters(rx.alt_half_m) - (-430.5)) < 0.01);
+    assert(rx.battery == 100);
+
+    ext.setFlags(true, true, false, false);
+    ext.lat_e6 = 90000000;
+    ext.lon_e6 = 180000000;
+    ext.alt_half_m = 0;
+    ext.battery = 0;
+    kompi::encodePacket(ext, wire);
+    assert(kompi::decodeAndValidatePacket(wire, sizeof(wire), 0x4B50, rx));
+    assert(!rx.isAltValid());
+    assert(rx.lat_e6 == 90000000);
+    assert(rx.lon_e6 == 180000000);
+    assert(rx.battery == 0);
+
+    assert(kompi::altitudeMetersToHalfMeters(8849.0) == 17698);
+    assert(kompi::altitudeMetersToHalfMeters(0.0) == 0);
+    assert(kompi::altitudeMetersToHalfMeters(20000.0) == 32767);
+    assert(kompi::altitudeMetersToHalfMeters(-20000.0) == -32768);
+    assert(std::fabs(kompi::halfMetersToAltitudeMeters(32767) - 16383.5) < 0.01);
+    assert(std::fabs(kompi::halfMetersToAltitudeMeters(-32768) - (-16384.0)) < 0.01);
 
     // Wrong net_id rejected
     assert(!kompi::decodeAndValidatePacket(wire, sizeof(wire), 0x1234, rx));
@@ -163,9 +208,9 @@ void testSlaveAndMultiMasterFailoverAndJson() {
     master2.init(m2Mac, mCfg, 0);
     slave1.init(s1Mac, sCfg, 0);
 
-    kompi::GpsFix m1Fix{true, -27.470000, 153.020000, 1764240000000ULL, 9};
-    kompi::GpsFix m2Fix{true, -27.471000, 153.021000, 1764240000000ULL, 8};
-    kompi::GpsFix s1Fix{true, 43.123456, 0.123456, 1764240000000ULL, 7};
+    kompi::GpsFix m1Fix{true, -27.470000, 153.020000, 1764240000000ULL, 9, true, 12.5};
+    kompi::GpsFix m2Fix{true, -27.471000, 153.021000, 1764240000000ULL, 8, true, 15.0};
+    kompi::GpsFix s1Fix{true, 43.123456, 0.123456, 1764240000000ULL, 7, true, 42.5};
 
     // t=0: Master1 emits beacon; Slave1 emits BLE; Master1 receives Slave1 via BLE.
     auto m1Tick0 = master1.tick(0, m1Fix, 90);
@@ -189,6 +234,7 @@ void testSlaveAndMultiMasterFailoverAndJson() {
     assert(s1TickLost.slaveLoraFallbackActive);
     assert(s1TickLost.sendLoraSelf);
     assert(s1TickLost.loraSelfPkt.isViaLora());
+    assert(s1TickLost.loraSelfPkt.isAltValid());
 
     // Master1 detects missing Slave1 (>20s since last BLE) -> enables LoRa RX
     auto m1TickLost = master1.tick(21000, m1Fix, 90);
@@ -199,6 +245,7 @@ void testSlaveAndMultiMasterFailoverAndJson() {
     auto loraRxAct = master1.onRxLoraPacket(s1TickLost.loraSelfPkt, -108, 6.5f, 21200);
     assert(loraRxAct.shouldRelay);
     assert(loraRxAct.relayPkt.isViaLora());
+    assert(loraRxAct.relayPkt.isAltValid());
     assert(master1.peerCounts().loraActive == 1);
 
     // Master2 receives the BLE-relayed LoRa packet from Master1
@@ -214,6 +261,8 @@ void testSlaveAndMultiMasterFailoverAndJson() {
     assert(jsonArr.find(slave1.selfIdHex()) != std::string::npos);
     assert(jsonArr.find("\"lat\":43.123456") != std::string::npos);
     assert(jsonArr.find("\"lon\":0.123456") != std::string::npos);
+    assert(jsonArr.find("\"alt\":42.5") != std::string::npos);
+    assert(jsonArr.find("\"alt\":15.0") != std::string::npos);
     assert(jsonArr.find("\"battery\":87") != std::string::npos);
     assert(jsonArr.find("\"timestamp\":1764240000000") != std::string::npos);
 
@@ -251,8 +300,8 @@ void testBleChunkingAndReassembly20Nodes() {
         p.seq = 1;
         p.node_id[0] = 0xCC;
         p.node_id[5] = i;
-        p.lat_e7 = -274700000 + i * 1000;
-        p.lon_e7 = 1530200000 + i * 1000;
+        p.lat_e6 = -27470000 + i * 100;
+        p.lon_e6 = 153020000 + i * 100;
         p.battery = static_cast<uint8_t>(50 + i);
         p.ts_sec = 1764240000U + i;
         p.net_id = mCfg.netId;
@@ -428,8 +477,8 @@ void testOtaProtocolAndFwVersionJson() {
     sPkt.setFlags(false, true, false);
     sPkt.seq = 5;
     std::memcpy(sPkt.node_id, sMac, 6);
-    sPkt.lat_e7 = -274702000;
-    sPkt.lon_e7 = 1530252000;
+    sPkt.lat_e6 = -27470200;
+    sPkt.lon_e6 = 153025200;
     sPkt.battery = 76;
     sPkt.ts_sec = 1764240001;
     sPkt.net_id = cfg.netId;
@@ -439,18 +488,25 @@ void testOtaProtocolAndFwVersionJson() {
     eng.serializeFleetJson(fleetJson);
     assert(fleetJson.find("\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
     assert(fleetJson.find("\"fw\":null") != std::string::npos);
+    assert(fleetJson.find("\"alt\":null") != std::string::npos);
 
     kompi::DiagnosticsCounters dc{};
     dc.bleMtu = 517;
+    dc.gps.valid = true;
+    dc.gps.altValid = true;
+    dc.gps.altM = 31.5;
     std::string devInfo;
     eng.serializeDeviceInfoJson(KOMPI_FW_VERSION, "KOMPI-M-5566", dc, devInfo);
     assert(devInfo.find("\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
     assert(devInfo.find("\"board\":\"" KOMPI_BOARD_ID "\"") != std::string::npos);
+    assert(devInfo.find("\"alt\":31.5") != std::string::npos);
     assert(devInfo.find("\"mtu\":517") != std::string::npos);
 
     std::string diagJson;
     eng.serializeDiagnosticsJson(1500, dc, diagJson);
     assert(diagJson.find("\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
+    assert(diagJson.find("\"alt\":31.5") != std::string::npos);
+    assert(diagJson.find("\"alt\":null") != std::string::npos);
 
     std::printf("[PASS] testOtaProtocolAndFwVersionJson\n");
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = "kompi-pwa-v5";
+const CACHE_NAME = "kompi-pwa-v6";
 const CORE_ASSETS = [
   "./kompi-debugger.html",
   "./manifest.webmanifest",

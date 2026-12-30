@@ -290,12 +290,13 @@
               <th>FW</th>
               <th>Latitude</th>
               <th>Longitude</th>
+              <th>Alt</th>
               <th>Bat</th>
               <th>Timestamp</th>
             </tr>
           </thead>
           <tbody id="fleetBody">
-            <tr><td colspan="6" class="muted">Connect to a MASTER node to receive telemetry array notifications.</td></tr>
+            <tr><td colspan="7" class="muted">Connect to a MASTER node to receive telemetry array notifications.</td></tr>
           </tbody>
         </table>
       </div>
@@ -477,7 +478,8 @@
         validLatLngs.push([lat, lon]);
         const shortId = String(dev.id || "").slice(-8);
         const tsStr = dev.timestamp > 0 ? new Date(dev.timestamp).toLocaleTimeString() : "no-time";
-        const popup = `<b>${shortId}</b><br/>Lat: ${lat.toFixed(6)}<br/>Lon: ${lon.toFixed(6)}<br/>Bat: ${dev.battery}%<br/>Time: ${tsStr}`;
+        const altPopup = (dev.alt !== null && dev.alt !== undefined) ? `${Number(dev.alt).toFixed(1)} m` : "--";
+        const popup = `<b>${shortId}</b><br/>Lat: ${lat.toFixed(6)}<br/>Lon: ${lon.toFixed(6)}<br/>Alt: ${altPopup}<br/>Bat: ${dev.battery}%<br/>Time: ${tsStr}`;
 
         if (state.markers.has(dev.id)) {
           state.markers.get(dev.id).setLatLng([lat, lon]).setPopupContent(popup);
@@ -514,7 +516,7 @@
       const tbody = $("fleetBody");
       tbody.innerHTML = "";
       if (fleet.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" class="muted">Empty array []</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="muted">Empty array []</td></tr>`;
         return;
       }
 
@@ -522,12 +524,14 @@
         const tr = document.createElement("tr");
         const shortId = String(dev.id || "").slice(-8);
         const fwStr = dev.fw ? `v${dev.fw}` : "--";
+        const altStr = (dev.alt !== null && dev.alt !== undefined) ? `${Number(dev.alt).toFixed(1)} m` : "--";
         const tsStr = dev.timestamp > 0 ? new Date(dev.timestamp).toLocaleTimeString() : "0 (unsynced)";
         tr.innerHTML = `
           <td class="mono" title="${dev.id}">${shortId}</td>
           <td class="mono">${fwStr}</td>
           <td class="mono">${Number(dev.lat).toFixed(6)}</td>
           <td class="mono">${Number(dev.lon).toFixed(6)}</td>
+          <td class="mono">${altStr}</td>
           <td>${dev.battery}%</td>
           <td class="mono">${tsStr}</td>
         `;
@@ -627,7 +631,8 @@
       const boardShort = info.board ? ` (${info.board})` : "";
       $("otaDeviceFw").textContent = info.fw ? `v${info.fw}${boardShort}` : "--";
       $("stBat").textContent = `${info.battery ?? "--"}% (${info.vbat_mv ?? "--"} mV)`;
-      $("stGps").textContent = info.gps_fix ? `FIX (${info.sats ?? 0} sats)` : `NO FIX (${info.sats ?? 0} sats)`;
+      const altDevStr = (info.alt !== null && info.alt !== undefined) ? ` · ${Number(info.alt).toFixed(1)} m` : "";
+      $("stGps").textContent = info.gps_fix ? `FIX (${info.sats ?? 0} sats${altDevStr})` : `NO FIX (${info.sats ?? 0} sats)`;
       $("stLora").textContent = `${info.lora_mode || "AUTO"} / ${info.lora_state || "--"}`;
       $("stPeers").textContent = `${info.ble_peers ?? 0} / ${info.lora_peers ?? 0} / ${info.missing_peers ?? 0}`;
       $("stId").textContent = info.id || "--";

@@ -20,6 +20,12 @@ inline void writeU32LE(uint8_t* dst, uint32_t v) {
     dst[3] = static_cast<uint8_t>((v >> 24) & 0xFFU);
 }
 
+inline void writeU64LE(uint8_t* dst, uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        dst[i] = static_cast<uint8_t>((v >> (i * 8)) & 0xFFU);
+    }
+}
+
 inline uint16_t readU16LE(const uint8_t* src) {
     return static_cast<uint16_t>(src[0]) | (static_cast<uint16_t>(src[1]) << 8);
 }
@@ -29,6 +35,14 @@ inline uint32_t readU32LE(const uint8_t* src) {
            (static_cast<uint32_t>(src[1]) << 8) |
            (static_cast<uint32_t>(src[2]) << 16) |
            (static_cast<uint32_t>(src[3]) << 24);
+}
+
+inline uint64_t readU64LE(const uint8_t* src) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) {
+        v |= static_cast<uint64_t>(src[i]) << (i * 8);
+    }
+    return v;
 }
 
 // Compact FIPS 180-4 SHA-256 implementation for portable MAC -> 128-bit hex ID mapping.
@@ -145,18 +159,51 @@ uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
     return crc;
 }
 
-void encodePacket(MeshPacket pkt, uint8_t out26[MESH_PACKET_SIZE]) {
-    out26[0] = pkt.magic_ver;
-    out26[1] = pkt.ttl_flags;
-    out26[2] = pkt.seq;
-    std::memcpy(&out26[3], pkt.node_id, 6);
-    writeU32LE(&out26[9], static_cast<uint32_t>(pkt.lat_e7));
-    writeU32LE(&out26[13], static_cast<uint32_t>(pkt.lon_e7));
-    out26[17] = pkt.battery;
-    writeU32LE(&out26[18], pkt.ts_sec);
-    writeU16LE(&out26[22], pkt.net_id);
-    uint16_t crc = crc16_ccitt(out26, 24);
-    writeU16LE(&out26[24], crc);
+int16_t altitudeMetersToHalfMeters(double altM) {
+    if (!std::isfinite(altM)) return 0;
+    if (altM > 16383.5) altM = 16383.5;
+    if (altM < -16384.0) altM = -16384.0;
+    long long half = std::llround(altM * 2.0);
+    if (half > 32767) half = 32767;
+    if (half < -32768) half = -32768;
+    return static_cast<int16_t>(half);
+}
+
+double halfMetersToAltitudeMeters(int16_t halfM) {
+    return static_cast<double>(halfM) * 0.5;
+}
+
+void encodePacket(MeshPacket pkt, uint8_t out27[MESH_PACKET_SIZE]) {
+    out27[0] = pkt.magic_ver;
+    out27[1] = pkt.ttl_flags;
+    out27[2] = pkt.seq;
+    std::memcpy(&out27[3], pkt.node_id, 6);
+
+    if (pkt.magic_ver == PKT_MAGIC_TELEMETRY || pkt.magic_ver == PKT_MAGIC_MASTER_BEACON) {
+        int32_t lat = pkt.lat_e6;
+        if (lat > 90000000) lat = 90000000;
+        if (lat < -90000000) lat = -90000000;
+        int32_t lon = pkt.lon_e6;
+        if (lon > 180000000) lon = 180000000;
+        if (lon < -180000000) lon = -180000000;
+        uint8_t bat = (pkt.battery > 100) ? 100 : pkt.battery;
+
+        uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(lat)) & 0x0FFFFFFFULL) |
+                          ((static_cast<uint64_t>(static_cast<uint32_t>(lon)) & 0x1FFFFFFFULL) << 28) |
+                          ((static_cast<uint64_t>(bat) & 0x7FULL) << 57);
+        writeU64LE(&out27[9], packed);
+        writeU16LE(&out27[17], static_cast<uint16_t>(pkt.alt_half_m));
+    } else {
+        writeU32LE(&out27[9], static_cast<uint32_t>(pkt.lat_e6));
+        writeU32LE(&out27[13], static_cast<uint32_t>(pkt.lon_e6));
+        out27[17] = pkt.battery;
+        out27[18] = 0;
+    }
+
+    writeU32LE(&out27[19], pkt.ts_sec);
+    writeU16LE(&out27[23], pkt.net_id);
+    uint16_t crc = crc16_ccitt(out27, 25);
+    writeU16LE(&out27[25], crc);
 }
 
 bool decodeAndValidatePacket(const uint8_t* buf, size_t len, uint16_t expectedNetId, MeshPacket& outPkt) {
@@ -169,24 +216,42 @@ bool decodeAndValidatePacket(const uint8_t* buf, size_t len, uint16_t expectedNe
         buf[0] != PKT_MAGIC_NODE_INFO) {
         return false;
     }
-    uint16_t rxCrc = readU16LE(&buf[24]);
-    uint16_t calcCrc = crc16_ccitt(buf, 24);
+    uint16_t rxCrc = readU16LE(&buf[25]);
+    uint16_t calcCrc = crc16_ccitt(buf, 25);
     if (rxCrc != calcCrc) {
         return false;
     }
-    uint16_t netId = readU16LE(&buf[22]);
+    uint16_t netId = readU16LE(&buf[23]);
     if (netId != expectedNetId) {
         return false;
     }
 
+    outPkt = MeshPacket{};
     outPkt.magic_ver = buf[0];
     outPkt.ttl_flags = buf[1];
     outPkt.seq = buf[2];
     std::memcpy(outPkt.node_id, &buf[3], 6);
-    outPkt.lat_e7 = static_cast<int32_t>(readU32LE(&buf[9]));
-    outPkt.lon_e7 = static_cast<int32_t>(readU32LE(&buf[13]));
-    outPkt.battery = buf[17];
-    outPkt.ts_sec = readU32LE(&buf[18]);
+
+    if (outPkt.magic_ver == PKT_MAGIC_TELEMETRY || outPkt.magic_ver == PKT_MAGIC_MASTER_BEACON) {
+        uint64_t packed = readU64LE(&buf[9]);
+        uint32_t raw28 = static_cast<uint32_t>(packed & 0x0FFFFFFFULL);
+        if (raw28 & 0x08000000UL) raw28 |= 0xF0000000UL;
+        outPkt.lat_e6 = static_cast<int32_t>(raw28);
+
+        uint32_t raw29 = static_cast<uint32_t>((packed >> 28) & 0x1FFFFFFFULL);
+        if (raw29 & 0x10000000UL) raw29 |= 0xE0000000UL;
+        outPkt.lon_e6 = static_cast<int32_t>(raw29);
+
+        outPkt.battery = static_cast<uint8_t>((packed >> 57) & 0x7FULL);
+        outPkt.alt_half_m = static_cast<int16_t>(readU16LE(&buf[17]));
+    } else {
+        outPkt.lat_e6 = static_cast<int32_t>(readU32LE(&buf[9]));
+        outPkt.lon_e6 = static_cast<int32_t>(readU32LE(&buf[13]));
+        outPkt.battery = buf[17];
+        outPkt.alt_half_m = 0;
+    }
+
+    outPkt.ts_sec = readU32LE(&buf[19]);
     outPkt.net_id = netId;
     outPkt.crc16 = rxCrc;
     return true;

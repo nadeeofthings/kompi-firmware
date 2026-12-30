@@ -190,7 +190,13 @@ void runHardwareDiagnostics() {
     kompi::GpsFix fix = gGps.currentFix();
     kompi::GpsStats gpsSt = gGps.stats();
     uint32_t gpsAgeMs = (gpsSt.rxBytes > 0) ? (millis() - gpsSt.lastByteMs) : 0;
-    Serial.printf("[GPS]   %s UART1(RX=%d,TX=%d @%d) rxBytes=%lu lastByteAge=%lums fix=%s sats=%u ch=%lu okSentences=%lu badCrc=%lu\n",
+    char altStr[20];
+    if (fix.altValid) {
+        snprintf(altStr, sizeof(altStr), "%.1fm", fix.altM);
+    } else {
+        snprintf(altStr, sizeof(altStr), "N/A");
+    }
+    Serial.printf("[GPS]   %s UART1(RX=%d,TX=%d @%d) rxBytes=%lu lastByteAge=%lums fix=%s sats=%u alt=%s ch=%lu okSentences=%lu badCrc=%lu\n",
 #if defined(KOMPI_BOARD_TRACKER_V2)
                   "UC6580",
 #else
@@ -201,6 +207,7 @@ void runHardwareDiagnostics() {
                   static_cast<unsigned long>(gpsAgeMs),
                   fix.valid ? "YES" : "NO",
                   static_cast<unsigned>(fix.sats),
+                  altStr,
                   static_cast<unsigned long>(gpsSt.charsProcessed),
                   static_cast<unsigned long>(gpsSt.sentencesWithFix),
                   static_cast<unsigned long>(gpsSt.failedChecksums));
@@ -658,7 +665,13 @@ void loop() {
         gLastHeartbeatMs = nowMs;
         kompi::DiagnosticsCounters c = collectDiagCounters(nowMs);
         kompi::PeerCounts counts = gEngine.peerCounts();
-        Serial.printf("[HEARTBEAT] up=%lus role=%s mode=%s heap=%luKB bat=%u%%(%umV) gpsBytes=%lu sats=%u fix=%d bleAdv=%lu meshTx=%lu meshRx=%lu peers(B:%u L:%u M:%u) lora=%s(tx:%lu/%lu rx:%lu/crc:%lu)\n",
+        char hbAlt[16];
+        if (c.gps.altValid) {
+            snprintf(hbAlt, sizeof(hbAlt), "%.1fm", c.gps.altM);
+        } else {
+            snprintf(hbAlt, sizeof(hbAlt), "N/A");
+        }
+        Serial.printf("[HEARTBEAT] up=%lus role=%s mode=%s heap=%luKB bat=%u%%(%umV) gpsBytes=%lu sats=%u fix=%d alt=%s bleAdv=%lu meshTx=%lu meshRx=%lu peers(B:%u L:%u M:%u) lora=%s(tx:%lu/%lu rx:%lu/crc:%lu)\n",
                       static_cast<unsigned long>(c.uptimeS),
                       (gEngine.config().role == kompi::DeviceRole::MASTER) ? "MASTER" : "SLAVE",
                       kompi::TrackerEngine::loraModeString(gEngine.config().loraMode),
@@ -668,6 +681,7 @@ void loop() {
                       static_cast<unsigned long>(c.gpsBytes),
                       static_cast<unsigned>(c.gps.sats),
                       c.gps.valid ? 1 : 0,
+                      hbAlt,
                       static_cast<unsigned long>(c.bleAdv),
                       static_cast<unsigned long>(c.bleTx),
                       static_cast<unsigned long>(c.bleRx),

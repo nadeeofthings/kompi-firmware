@@ -37,7 +37,7 @@ Choose **either** method:
 What [`scripts/flash_mac.sh`](scripts/flash_mac.sh) does automatically (Apple Silicon M1–M4 & Intel):
 - Verifies Python 3 (and tells you if Apple's `xcode-select --install` prompt is needed).
 - Creates an isolated `.pio-venv/` inside the repo folder and installs PlatformIO cleanly without modifying system Python.
-- Compiles firmware `v0.2.0` (`heltec_wireless_tracker_v2`).
+- Compiles firmware `v0.2.1` (`heltec_wireless_tracker_v2`).
 - Auto-detects `/dev/cu.usbmodem*`, flashes the 8 MB dual-OTA partitions + firmware, and offers to flash additional Tracker V2 boards back-to-back.
 
 <details>
@@ -90,7 +90,7 @@ flowchart LR
 
 - **Multi-Hop BLE Flood Mesh:**
   - Uses NimBLE time-sliced Legacy Advertising (`110 ms` TX bursts, Manufacturer Data Company ID `0x4B50`) paired with continuous Passive Scanning.
-  - 26-byte compact binary mesh frames (`0x11` Telemetry, `0x12` Master Beacon, `0x13` Control, `0x14` Node Info / FW version), `TTL = 4`, 64-entry seen-packet cache (`30 s` expiry), and `15–60 ms` relay jitter.
+  - 27-byte compact binary mesh frames (`0x11` Telemetry, `0x12` Master Beacon, `0x13` Control, `0x14` Node Info / FW version; includes GPS altitude in `0.5 m` steps), `TTL = 4`, 64-entry seen-packet cache (`30 s` expiry), and `15–60 ms` relay jitter.
 - **Multi-Master Synchronization & Failover:**
   - Any node configured as `MASTER` relays packets received over LoRa back onto the BLE Flood Mesh (`TTL = 3`), keeping all Masters synchronized.
   - A phone connected to *any* Master receives the full fleet position array.
@@ -99,7 +99,7 @@ flowchart LR
   - **Slave Behavior:** Listens for Master BLE beacons. If no Master is heard over BLE for `20 s`, it wakes the SX1262 + FEM TX PA (`8 s` interval + jitter) and automatically puts LoRa back to sleep when BLE returns.
   - **Master Behavior:** Keeps LoRa in sleep until any known Slave goes missing from BLE for `20 s`, then enables SX1262 RX + FEM RX LNA. Returns LoRa to sleep once all active peers return over BLE (inactive peers expire after `10 min`).
 - **Onboard 0.96" Color TFT Display (`ST7735S`, `160x80`):**
-  - Displays node name, role (`MASTER`/`SLAVE`), battery `%` + mV, GPS fix & satellite count, BLE/LoRa/Missing peer counts, RF state, and live BLE OTA progress.
+  - Displays node name, role (`MASTER`/`SLAVE`), battery `%` + mV, GPS fix, satellite count, altitude, BLE/LoRa/Missing peer counts, RF state, and live BLE OTA progress.
   - Short-press `USER` (`GPIO0`) to toggle the screen ON/OFF (auto-sleeps after `60 s` without affecting GNSS power); hold `USER` for `3 s` to toggle `SLAVE ↔ MASTER`.
 - **Phone BLE GATT Server (`ESP32-S3`):**
   - Concurrent with the BLE Flood Mesh. Streams a chunked UTF-8 JSON array matching [`json-format.json`](json-format.json), single-packet device status, remote configuration/commands, under-the-hood radio diagnostics, and wireless BLE OTA updates.
@@ -205,10 +205,11 @@ Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](js
 [
   {
     "v": 1,
-    "fw": "0.2.0",
+    "fw": "0.2.1",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
+    "alt": 42.5,
     "battery": 87,
     "timestamp": 1764240000000
   }
