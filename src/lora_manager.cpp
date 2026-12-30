@@ -24,7 +24,9 @@ void IRAM_ATTR onLoraDio1() {
 }
 
 inline int8_t targetDbmToSxPower(int8_t targetDbm) {
-#if defined(USE_GC1109_PA) && !defined(USE_KCT8103L_PA)
+#if defined(KOMPI_BOARD_TRACKER_V2)
+    return kct8103lTrackerV2TargetDbmToSx1262Power(targetDbm);
+#elif defined(USE_GC1109_PA) && !defined(USE_KCT8103L_PA)
     return gc1109TargetDbmToSx1262Power(targetDbm);
 #else
     return kct8103lTargetDbmToSx1262Power(targetDbm);

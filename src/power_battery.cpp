@@ -8,26 +8,44 @@ namespace kompi {
 
 void PowerBattery::init() {
     pinMode(PIN_VEXT_CTRL, OUTPUT);
+#if !defined(KOMPI_VGNSS_SHARED_VEXT)
     pinMode(PIN_VGNSS_CTRL, OUTPUT);
+#endif
+
+#if defined(KOMPI_ADC_USE_PULLUP)
+    pinMode(PIN_ADC_CTRL, INPUT_PULLDOWN);
+#else
     pinMode(PIN_ADC_CTRL, OUTPUT);
     digitalWrite(PIN_ADC_CTRL, LOW);
+#endif
 
-    // Turn on Vext (OLED) and VGNSS (GPS) rails (active-LOW P-MOSFETs)
+    // Turn on Vext (and VGNSS on legacy V4) before initializing GNSS / display
     setVext(true);
+#if !defined(KOMPI_VGNSS_SHARED_VEXT)
     setVgnss(true);
+#endif
+    delay(80);
 
     analogReadResolution(12);
+#if defined(KOMPI_BOARD_TRACKER_V2)
+    analogSetPinAttenuation(PIN_VBAT_READ, ADC_2_5db);
+#else
     analogSetPinAttenuation(PIN_VBAT_READ, ADC_11db);
+#endif
 
     sampleBattery();
 }
 
 void PowerBattery::setVext(bool on) {
-    digitalWrite(PIN_VEXT_CTRL, on ? LOW : HIGH);
+    digitalWrite(PIN_VEXT_CTRL, on ? KOMPI_VEXT_ON_LEVEL : KOMPI_VEXT_OFF_LEVEL);
 }
 
 void PowerBattery::setVgnss(bool on) {
+#if defined(KOMPI_VGNSS_SHARED_VEXT)
+    setVext(on);
+#else
     digitalWrite(PIN_VGNSS_CTRL, on ? LOW : HIGH);
+#endif
 }
 
 uint8_t PowerBattery::mvToPercent(uint16_t mv) {
@@ -56,17 +74,27 @@ uint8_t PowerBattery::mvToPercent(uint16_t mv) {
 }
 
 BatteryStatus PowerBattery::sampleBattery() {
+#if defined(KOMPI_ADC_USE_PULLUP)
+    pinMode(PIN_ADC_CTRL, INPUT_PULLUP);
+    delay(10);
+#else
     digitalWrite(PIN_ADC_CTRL, HIGH);
     delay(5);
+#endif
 
     uint32_t sumMv = 0;
     constexpr int SAMPLES = 16;
     for (int i = 0; i < SAMPLES; ++i) {
         sumMv += analogReadMilliVolts(PIN_VBAT_READ);
     }
-    digitalWrite(PIN_ADC_CTRL, LOW);
 
-    // Schematic divider: R27 = 390k (top), R28 = 100k (bottom) -> VBAT = VADC * 4.9
+#if defined(KOMPI_ADC_USE_PULLUP)
+    pinMode(PIN_ADC_CTRL, INPUT_PULLDOWN);
+#else
+    digitalWrite(PIN_ADC_CTRL, LOW);
+#endif
+
+    // Voltage divider: 390k (top) / 100k (bottom) -> VBAT = VADC * 4.9
     float avgAdcMv = static_cast<float>(sumMv) / static_cast<float>(SAMPLES);
     uint16_t vbatMv = static_cast<uint16_t>(avgAdcMv * 4.9f + 0.5f);
 

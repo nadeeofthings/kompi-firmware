@@ -124,7 +124,8 @@ void BleGattPhone::init(void* nimbleServerPtr, const TrackerConfig& initialCfg, 
     gCharDevInfo->setValue(std::string("{}"));
     std::vector<uint8_t> emptyDiag = {0, 0, 1, '{', '}'};
     gCharDiag->setValue(emptyDiag.data(), emptyDiag.size());
-    gCharOtaCtrl->setValue(std::string("{\"state\":\"idle\",\"fw\":\"" KOMPI_FW_VERSION "\"}"));
+    gCharOtaCtrl->setValue(
+        std::string("{\"state\":\"idle\",\"fw\":\"" KOMPI_FW_VERSION "\",\"board\":\"" KOMPI_BOARD_ID "\"}"));
 
     svc->start();
 }

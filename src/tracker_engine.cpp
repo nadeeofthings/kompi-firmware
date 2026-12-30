@@ -247,11 +247,6 @@ MeshPacket TrackerEngine::buildSelfPacket(bool viaLora, uint8_t ttl, const GpsFi
 }
 
 MeshPacket TrackerEngine::buildNodeInfoPacket(bool viaLora, uint8_t ttl, uint8_t battery) {
-#ifdef USE_KCT8103L_PA
-    constexpr uint8_t hwRev = 43;
-#else
-    constexpr uint8_t hwRev = 42;
-#endif
     MeshPacket pkt{};
     pkt.magic_ver = PKT_MAGIC_NODE_INFO;
     pkt.setTtl(ttl);
@@ -259,7 +254,7 @@ MeshPacket TrackerEngine::buildNodeInfoPacket(bool viaLora, uint8_t ttl, uint8_t
     pkt.seq = ++txSeq_;
     std::memcpy(pkt.node_id, selfMac_, 6);
     pkt.lat_e7 = static_cast<int32_t>(
-        packFirmwareVersion(KOMPI_FW_MAJOR, KOMPI_FW_MINOR, KOMPI_FW_PATCH, hwRev));
+        packFirmwareVersion(KOMPI_FW_MAJOR, KOMPI_FW_MINOR, KOMPI_FW_PATCH, KOMPI_HW_REV));
     pkt.lon_e7 = 0;
     pkt.battery = (battery > 100) ? 100 : battery;
     pkt.ts_sec = 0;
@@ -619,11 +614,11 @@ void TrackerEngine::serializeDeviceInfoJson(
     const DiagnosticsCounters& c,
     std::string& outJson) const {
     PeerCounts counts = peerCounts();
-    char buf[576];
+    char buf[640];
     int n = std::snprintf(
         buf,
         sizeof(buf),
-        "{\"v\":1,\"id\":\"%s\",\"name\":\"%s\",\"role\":\"%s\",\"fw\":\"%s\",\"mtu\":%u,"
+        "{\"v\":1,\"id\":\"%s\",\"name\":\"%s\",\"role\":\"%s\",\"fw\":\"%s\",\"board\":\"%s\",\"mtu\":%u,"
         "\"battery\":%u,\"vbat_mv\":%u,\"gps_fix\":%s,\"sats\":%u,\"gps_bytes\":%lu,"
         "\"lora_mode\":\"%s\",\"lora_state\":\"%s\",\"lora_tx_ok\":%lu,\"lora_tx_fail\":%lu,"
         "\"lora_rx_ok\":%lu,\"lora_rx_crc\":%lu,\"lora_rssi\":%d,\"lora_snr\":%.1f,"
@@ -632,6 +627,7 @@ void TrackerEngine::serializeDeviceInfoJson(
         deviceName ? deviceName : "",
         (cfg_.role == DeviceRole::MASTER) ? "MASTER" : "SLAVE",
         fwVersion ? fwVersion : "",
+        KOMPI_BOARD_ID,
         static_cast<unsigned>(c.bleMtu),
         static_cast<unsigned>(c.batteryPct),
         static_cast<unsigned>(c.vbatMv),

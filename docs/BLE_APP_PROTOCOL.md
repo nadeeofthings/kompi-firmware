@@ -199,7 +199,8 @@ Plain UTF-8 JSON (`READ` / `NOTIFY`), single packet:
   "id": "D41D8CD98F00B204E9800998ECF8427E",
   "name": "KOMPI-M-427E",
   "role": "MASTER",
-  "fw": "1.0.0",
+  "fw": "0.2.0",
+  "board": "heltec_wireless_tracker_v2",
   "battery": 87,
   "vbat_mv": 4050,
   "gps_fix": true,
@@ -330,7 +331,7 @@ final class KompiTelemetryAssembler {
 
 ## 8. BLE OTA Firmware Update (`7a1f0006-...` & `7a1f0007-...`)
 
-Boards flashed with `v0.1.0`+ use the `default_16MB.csv` dual-OTA partition layout (`app0` / `app1`, 6.25 MB each) and pause BLE mesh scanning/advertising while flashing so BLE GATT throughput stays reliable.
+Heltec Wireless Tracker V2 boards flashed with `v0.2.0`+ use the `default_8MB.csv` dual-OTA partition layout (`app0` / `app1`, 3.18 MB each) and pause BLE mesh scanning/advertising while flashing so BLE GATT throughput stays reliable. (Legacy V4.3 boards on `v0.1.x` use `default_16MB.csv`.)
 
 ### `OTA Control` (`7a1f0006-...`, `READ` / `WRITE` / `NOTIFY`)
 Write UTF-8 JSON commands (must subscribe to `NOTIFY` first):
@@ -341,7 +342,7 @@ Write UTF-8 JSON commands (must subscribe to `NOTIFY` first):
   ```
   Device prepares `Update.begin(size, U_FLASH)` on `loop()` and notifies:
   ```json
-  {"state": "ready", "chunk_size": 480, "window": 8, "mtu": 517, "max_size": 6553600, "fw": "0.1.0"}
+  {"state": "ready", "chunk_size": 480, "window": 4, "mtu": 517, "max_size": 3342336, "fw": "0.2.0", "board": "heltec_wireless_tracker_v2"}
   ```
 - **Commit after all bytes sent:**
   ```json

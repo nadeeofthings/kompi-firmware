@@ -1,18 +1,80 @@
 # Kompi Firmware
 
-Unified ESP32-S3 firmware for **Heltec WiFi LoRa 32 V4** (`V4.3` with `KCT8103L` FEM by default; `V4.2` `GC1109` supported via build flag) + **NEO-6M GPS**.
+Unified ESP32-S3 firmware for the **Heltec Wireless Tracker V2** (`ESP32-S3FN8`, `8 MB` Flash, `SX1262` + `KCT8103L` FEM, `UC6580` L1+L5 GNSS, `0.96"` 160x80 color TFT).
 
 Kompi builds a **multi-hop BLE Flood Mesh** with **multiple Masters**, streams live fleet telemetry to a mobile app or browser over **BLE GATT**, and automatically falls back to **AU915 LoRa** (with full PA/LNA control) whenever a tracker leaves BLE range.
+
+> [!NOTE]
+> The repository permanently switched from Heltec WiFi LoRa 32 V4.3 (`v0.1.x`) to **Heltec Wireless Tracker V2** starting in **`v0.2.0`**. The legacy `[env:heltec_wifi_lora_32_v4]` target remains in [`platformio.ini`](platformio.ini) only as a frozen historical reference.
+
+---
+
+## Flashing a Brand-New Wireless Tracker V2 on an Apple MacBook (First-Time Setup)
+
+Every brand-new Tracker V2 only needs **one USB flash** to install the Kompi firmware and `default_8MB.csv` dual-OTA partition table. After that, all future firmware updates can be done wirelessly via **BLE OTA** from your phone or laptop!
+
+### 1. Download the Repository Files
+Choose **either** method:
+- **Option A — Download ZIP (no Git needed):**
+  1. Open [`https://github.com/nadeeofthings/kompi-firmware`](https://github.com/nadeeofthings/kompi-firmware) in Safari or Chrome.
+  2. Click the green **`<> Code`** button → **`Download ZIP`**.
+  3. Double-click `kompi-firmware-main.zip` in Finder to unzip it.
+- **Option B — Git Clone:**
+  ```bash
+  git clone https://github.com/nadeeofthings/kompi-firmware.git
+  cd kompi-firmware
+  ```
+
+### 2. Run the One-Command Mac Setup & Flash Script
+1. Open the macOS **Terminal** app (`Cmd + Space`, type `Terminal`, press `Enter`).
+2. `cd` into the unzipped folder (tip: type `cd ` with a trailing space, drag the `kompi-firmware-main` folder from Finder into Terminal, and press `Enter`).
+3. Plug your **Heltec Wireless Tracker V2** into your MacBook with a **data-capable USB-C cable** *(Apple charging-only cables lack data wires and won't show a serial port)*. No extra USB driver is needed on macOS — ESP32-S3 native USB-CDC shows up as `/dev/cu.usbmodem*`.
+4. Run:
+   ```bash
+   bash scripts/flash_mac.sh
+   ```
+
+What [`scripts/flash_mac.sh`](scripts/flash_mac.sh) does automatically (Apple Silicon M1–M4 & Intel):
+- Verifies Python 3 (and tells you if Apple's `xcode-select --install` prompt is needed).
+- Creates an isolated `.pio-venv/` inside the repo folder and installs PlatformIO cleanly without modifying system Python.
+- Compiles firmware `v0.2.0` (`heltec_wireless_tracker_v2`).
+- Auto-detects `/dev/cu.usbmodem*`, flashes the 8 MB dual-OTA partitions + firmware, and offers to flash additional Tracker V2 boards back-to-back.
+
+<details>
+<summary>Mac script options & USB troubleshooting tips</summary>
+
+```bash
+# Open live 115200 baud serial logs right after flashing
+bash scripts/flash_mac.sh --monitor
+
+# Wipe saved NVS settings (role/Net ID) before flashing
+bash scripts/flash_mac.sh --erase
+
+# Specify a port manually
+bash scripts/flash_mac.sh --port /dev/cu.usbmodem1101
+```
+
+If macOS doesn't detect the board or flashing fails to connect:
+1. Make sure you're using a **USB-C data cable** (try a different port/cable if `/dev/cu.usbmodem*` doesn't appear).
+2. Force ROM bootloader mode: **hold the `USER` (`GPIO0`) button**, **tap & release `RST`**, then **release `USER`** and re-run `bash scripts/flash_mac.sh`.
+
+</details>
+
+### 3. Future Updates via Wireless BLE OTA
+Once a Tracker V2 is flashed over USB once:
+1. Open **`https://nadeeofthings.github.io/kompi-firmware/`** in Chrome (Android/macOS) or Bluefy (iOS).
+2. Connect to `KOMPI-S-XXXX` or `KOMPI-M-XXXX`.
+3. Click **Load Latest Online Firmware** → **Flash via BLE OTA**.
 
 ---
 
 ## Architecture Overview
 
-Every tracker runs the **same firmware binary**. Nodes default to `SLAVE` and can be switched between `SLAVE` and `MASTER` at runtime via BLE (phone app / Web Bluetooth debugger), holding the `PRG` (`GPIO0`) button for 3 seconds, or the USB Serial CLI. Role and RF settings persist across reboots in ESP32 NVS.
+Every tracker runs the **same firmware binary**. Nodes default to `SLAVE` and can be switched between `SLAVE` and `MASTER` at runtime via BLE (phone app / Web Bluetooth debugger), holding the `USER` (`GPIO0`) button for 3 seconds, or the USB Serial CLI. Role and RF settings persist across reboots in ESP32 NVS.
 
 ```mermaid
 flowchart LR
-    S["Slave Nodes (KOMPI-S-XXXX)\nNEO-6M GPS + BLE Mesh + Auto LoRa TX"]
+    S["Slave Nodes (KOMPI-S-XXXX)\nUC6580 L1+L5 GNSS + BLE Mesh + Auto LoRa TX"]
     M1["Master Node #1 (KOMPI-M-XXXX)\nBLE Mesh Relay + Auto LoRa RX"]
     M2["Master Node #2 (KOMPI-M-XXXX)\nMulti-Master Sync"]
     P["Phone App / Web Debugger\nBLE GATT Service 7a1f0001-..."]
@@ -28,50 +90,46 @@ flowchart LR
 
 - **Multi-Hop BLE Flood Mesh:**
   - Uses NimBLE time-sliced Legacy Advertising (`110 ms` TX bursts, Manufacturer Data Company ID `0x4B50`) paired with continuous Passive Scanning.
-  - 26-byte compact binary mesh frames (`PKT_MAGIC_TELEMETRY = 0x12`), `TTL = 4`, 64-entry seen-packet cache (`30 s` expiry), and `15–60 ms` relay jitter.
+  - 26-byte compact binary mesh frames (`0x11` Telemetry, `0x12` Master Beacon, `0x13` Control, `0x14` Node Info / FW version), `TTL = 4`, 64-entry seen-packet cache (`30 s` expiry), and `15–60 ms` relay jitter.
 - **Multi-Master Synchronization & Failover:**
   - Any node configured as `MASTER` relays packets received over LoRa back onto the BLE Flood Mesh (`TTL = 3`), keeping all Masters synchronized.
   - A phone connected to *any* Master receives the full fleet position array.
 - **Automatic AU915 LoRa Fallback & Recovery:**
-  - **Radio Parameters:** `916.8 MHz` (AU915), `SF9`, `BW 125 kHz`, `CR 4/5`, Sync Word `0x34`, default `22 dBm` (configurable `2..27 dBm`).
+  - **Radio Parameters:** `916.8 MHz` (AU915), `SF9`, `BW 125 kHz`, `CR 4/5`, Sync Word `0x34`, default `22 dBm` (configurable `2..27 dBm`, `KCT8103L` FEM up to ~28 dBm).
   - **Slave Behavior:** Listens for Master BLE beacons. If no Master is heard over BLE for `20 s`, it wakes the SX1262 + FEM TX PA (`8 s` interval + jitter) and automatically puts LoRa back to sleep when BLE returns.
   - **Master Behavior:** Keeps LoRa in sleep until any known Slave goes missing from BLE for `20 s`, then enables SX1262 RX + FEM RX LNA. Returns LoRa to sleep once all active peers return over BLE (inactive peers expire after `10 min`).
+- **Onboard 0.96" Color TFT Display (`ST7735S`, `160x80`):**
+  - Displays node name, role (`MASTER`/`SLAVE`), battery `%` + mV, GPS fix & satellite count, BLE/LoRa/Missing peer counts, RF state, and live BLE OTA progress.
+  - Short-press `USER` (`GPIO0`) to toggle the screen ON/OFF (auto-sleeps after `60 s` without affecting GNSS power); hold `USER` for `3 s` to toggle `SLAVE ↔ MASTER`.
 - **Phone BLE GATT Server (`ESP32-S3`):**
-  - Concurrent with the BLE Flood Mesh. Streams a chunked UTF-8 JSON array matching [`json-format.json`](json-format.json), single-packet device status, remote configuration/commands, and under-the-hood radio diagnostics.
-- **Remote Fleet Test Modes (`AUTO`, `FORCE_ON`, `LORA_ONLY`):**
-  - Signed/CRC'd control flood packet (`PKT_MAGIC_CONTROL = 0x13`) propagates over both BLE Mesh and LoRa so an entire fleet can be switched into `LORA_ONLY` (mutes Slave BLE telemetry, transmits LoRa every `5 s`) for desk/bench testing without walking out of BLE range. Transient by design — reboots reset back to `AUTO`.
+  - Concurrent with the BLE Flood Mesh. Streams a chunked UTF-8 JSON array matching [`json-format.json`](json-format.json), single-packet device status, remote configuration/commands, under-the-hood radio diagnostics, and wireless BLE OTA updates.
 
 ---
 
-## Hardware & Pinout
+## Hardware & Pinout (Heltec Wireless Tracker V2)
 
-### Supported Hardware
+### Specifications
 
-- **MCU / Radio Board:** Heltec WiFi LoRa 32 **V4.3** (`ESP32-S3R2`, `16 MB` Flash, `2 MB` Quad-SPI PSRAM `qio_qspi`, SX1262 + `KCT8103L` FEM, headless / optional SSD1315 OLED)
-- **GPS Module:** `NEO-6M` (UART1 @ `9600` baud)
-- **USB:** Native ESP32-S3 USB-CDC (`115200` baud)
-
-> [!IMPORTANT]
-> **Heltec V4.3 (`KCT8103L`) vs V4.2 (`GC1109`) FEM Selection:**
-> Check the LoRa FEM chip silkscreen on your board:
-> - **V4.3 (`8103` / `KCT8103L`, default):** `platformio.ini` defines `-DUSE_KCT8103L_PA`. `GPIO5` drives `PA_CTX` (`HIGH` = TX PA, `LOW` = RX LNA) and `SX1262 DIO2` drives `PA_CPS`.
-> - **V4.2 (`GC1109`):** Change `-DUSE_KCT8103L_PA` to `-DUSE_GC1109_PA` in [`platformio.ini`](platformio.ini). `GPIO46` drives `PA_CPS` and `DIO2` drives `PA_CTX`.
+- **MCU:** `ESP32-S3FN8` (`8 MB` Flash, **no PSRAM**, native USB-CDC)
+- **LoRa Radio:** `SX1262` + `KCT8103L` PA/LNA FEM (up to ~`28 dBm`)
+- **GNSS:** Integrated dual-band L1+L5 `UC6580` (`UART1` @ `115200` baud; GPS / GLONASS / BDS / Galileo / QZSS / NAVIC)
+- **Display:** `0.96"` `160x80` `ST7735S` SPI Color TFT (`FSPI`, independent of LoRa's `HSPI`)
+- **Partitions:** `default_8MB.csv` (dual `3.18 MB` OTA app slots `app0` / `app1`)
 
 ### Pin Map ([`include/board_pins.h`](include/board_pins.h))
 
 | Subsystem | Signal | GPIO | Notes |
 |---|---|---|---|
-| **SX1262 (SPI)** | `NSS` / `SCK` / `MOSI` / `MISO` | `8` / `9` / `10` / `11` | Dedicated SPI bus |
-| **SX1262 (Ctrl)** | `RST` / `BUSY` / `DIO1` | `12` / `13` / `14` | `DIO2` RF switch, `DIO3` 1.8 V TCXO |
-| **FEM (`KCT8103L` / `GC1109`)** | `VFEM_Ctrl` / `PA_CSD` | `7` / `2` | `GPIO7` HIGH = 3.3 V FEM rail ON; `GPIO2` HIGH = chip enable |
-| **FEM TX/RX Ctrl** | `PA_CTX` (V4.3) / `PA_CPS` (V4.2) | `5` (V4.3) / `46` (V4.2) | `GPIO5` HIGH = TX PA, LOW = RX LNA on V4.3 |
-| **NEO-6M GPS** | `RX` / `TX` (`UART1`) | `39` / `38` | `9600` baud (`ESP32 RX <- GPS TX`, `ESP32 TX -> GPS RX`) |
-| **GNSS Power / Ctrl** | `VGNSS_Ctrl` / `WAKEUP` / `PPS` / `RST` | `34` / `40` / `41` / `42` | `GPIO34` active LOW P-MOSFET |
-| **Battery ADC** | `ADC_Ctrl` / `VBAT_Read` | `37` / `1` | `GPIO37` HIGH enables divider (`390k / 100k`, `VBAT = VADC * 4.9`) |
-| **Button & LED** | `USER_BTN` (`PRG`) / `STATUS_LED` | `0` / `35` | Hold `GPIO0` 3 s to toggle `SLAVE`/`MASTER`; White LED encodes BLE / LoRa / No Signal + Low Battery (see below) |
-| **OLED (Optional)** | `SDA` / `SCL` / `RST` / `VEXT` | `17` / `18` / `21` / `36` | Auto-probed on I2C `0x3C`; skipped cleanly on headless boards |
+| **SX1262 (SPI / `HSPI`)** | `NSS` / `SCK` / `MOSI` / `MISO` | `8` / `9` / `10` / `11` | Dedicated SPI bus |
+| **SX1262 (Ctrl)** | `RST` / `BUSY` / `DIO1` | `12` / `13` / `14` | `DIO2` RF switch (`CPS`), `DIO3` 1.8 V TCXO |
+| **FEM (`KCT8103L`)** | `VFEM_Ctrl` / `PA_CSD` / `PA_CTX` | `7` / `4` / `5` | `GPIO7` HIGH = FEM rail ON; `GPIO4` HIGH = enable; `GPIO5` HIGH = TX, LOW = RX LNA |
+| **UC6580 GNSS** | `RX` / `TX` / `RST` / `PPS` | `33` / `34` / `35` / `36` | `115200` baud (`ESP32 RX <- GPS TX`, `ESP32 TX -> GPS RX`) |
+| **Switched Power (`Vext`)** | `Vext_Ctrl` | `3` | **Active HIGH** (`GPIO3` HIGH powers both UC6580 GNSS and TFT) |
+| **Battery ADC** | `ADC_Ctrl` / `VBAT_Read` | `2` / `1` | `GPIO2` (`INPUT_PULLUP`) enables divider (`390k / 100k`, `VBAT = VADC * 4.9`) |
+| **ST7735S TFT (`FSPI`)** | `CS` / `RST` / `DC` / `SCK` / `MOSI` / `BL` | `38` / `39` / `40` / `41` / `42` / `21` | `XSTART=0, YSTART=24`, landscape `160x80`, non-inverted |
+| **Button & LED** | `USER_BTN` / `STATUS_LED` | `0` / `18` | Short-press `GPIO0`: TFT toggle; Hold `3 s`: `SLAVE ↔ MASTER` |
 
-### Status LED Patterns (`GPIO35`, White LED — 3.0 s Cycle)
+### Status LED Patterns (`GPIO18` — 3.0 s Cycle)
 
 | State | Pattern in 3.0 s Cycle | Timing |
 |---|---|---|
@@ -87,75 +145,44 @@ flowchart LR
 
 | Path | Description |
 |---|---|
-| [`platformio.ini`](platformio.ini) | PlatformIO build environments (`heltec_wifi_lora_32_v4` and `native`) |
+| [`platformio.ini`](platformio.ini) | PlatformIO build environments (`heltec_wireless_tracker_v2` default, `native`, frozen `heltec_wifi_lora_32_v4`) |
+| [`scripts/flash_mac.sh`](scripts/flash_mac.sh) | One-command macOS Python/PlatformIO setup & USB flasher |
 | [`include/`](include/) | [`board_pins.h`](include/board_pins.h), [`config.h`](include/config.h), [`protocol.h`](include/protocol.h) |
-| [`src/`](src/) | Firmware modules: BLE Mesh, BLE GATT Server, LoRa/FEM driver, GPS, Tracker Engine, NVS Storage, Battery ADC, CLI |
-| [`test/test_kompi_core.cpp`](test/test_kompi_core.cpp) | Host-native unit tests (packet codec, FEM power table, flood cache, failover, BLE chunking, control broadcast) |
-| [`docs/BLE_APP_PROTOCOL.md`](docs/BLE_APP_PROTOCOL.md) | Complete mobile app BLE GATT & JSON framing specification (with TypeScript & Kotlin snippets) |
-| [`docs/FIRMWARE_PLAN.md`](docs/FIRMWARE_PLAN.md) | Initial firmware design & state-machine plan |
+| [`src/`](src/) | Firmware modules: BLE Mesh, BLE GATT Server, LoRa/FEM driver, UC6580 GPS, ST7735S TFT UI, Tracker Engine, NVS Storage, Battery ADC, CLI |
+| [`test/test_kompi_core.cpp`](test/test_kompi_core.cpp) | Host-native unit tests (packet codec, FEM power tables, flood cache, failover, BLE chunking, OTA CRC32, LED patterns) |
+| [`docs/BLE_APP_PROTOCOL.md`](docs/BLE_APP_PROTOCOL.md) | Complete mobile app BLE GATT & JSON framing specification (with TypeScript, Kotlin, & Swift snippets) |
 | [`json-format.json`](json-format.json) | Canonical per-device JSON schema expected by the phone app |
-| [`tools/kompi-debugger.html`](tools/kompi-debugger.html) | Standalone Web Bluetooth debugger, live Leaflet fleet map, RF diagnostics, and fleet LoRa test UI |
-| [`tools/serve_https.py`](tools/serve_https.py) | Minimal HTTPS static server (`:8443`) for testing Web Bluetooth from phones on LAN |
-| [`resources/`](resources/) | Hardware pinmap ([`V4_pinmap.png`](resources/V4_pinmap.png)) and Heltec V4.2 schematics (`PDF`) |
+| [`tools/kompi-debugger.html`](tools/kompi-debugger.html) | Standalone Web Bluetooth debugger PWA, live Leaflet fleet map, RF diagnostics, and BLE OTA updater |
 
 ---
 
-## Quick Start
+## Developer Quick Start (Linux / macOS / CI)
 
-### 1. Build & Flash Firmware (PlatformIO)
+### Build, Flash, and Monitor (PlatformIO)
 
 ```bash
-# Build firmware
-pio run -e heltec_wifi_lora_32_v4
-
-# Flash to connected board and open serial monitor (115200 baud)
-pio run -e heltec_wifi_lora_32_v4 -t upload
+pio run -e heltec_wireless_tracker_v2
+pio run -e heltec_wireless_tracker_v2 -t upload
 pio device monitor -b 115200
 ```
 
-### 2. Run Native Unit Tests (Host)
-
-Run via PlatformIO:
+### Run Native Unit Tests (Host)
 
 ```bash
-pio test -e native
-```
-
-Or compile and execute directly with `g++`:
-
-```bash
-g++ -std=c++17 -Wall -Wextra -Werror -DKOMPI_NATIVE_TEST \
+g++ -std=c++17 -Wall -Wextra -Werror -DKOMPI_NATIVE_TEST -DKOMPI_BOARD_TRACKER_V2 \
   -Iinclude -Isrc \
-  src/protocol.cpp src/ble_chunker.cpp src/tracker_engine.cpp test/test_kompi_core.cpp \
+  src/protocol.cpp src/ble_chunker.cpp src/tracker_engine.cpp src/ota_manager.cpp src/status_led.cpp test/test_kompi_core.cpp \
   -o /tmp/kompi_tests && /tmp/kompi_tests
 ```
 
-### 3. Launch the Web Bluetooth Phone Debugger & BLE OTA Updater (Installable PWA)
+### Launch Web Bluetooth Debugger & BLE OTA PWA
 
-**Option A — GitHub Pages (Recommended for phones & field use):**
+Open **`https://nadeeofthings.github.io/kompi-firmware/`** in **Chrome** (Android / macOS / Linux) or **Bluefy** (iOS). Install to your home screen via **Install App** for offline field use.
 
-Open `https://nadeeofthings.github.io/kompi-firmware/` in **Chrome** (Android / Desktop) or **Bluefy** (iOS). Because GitHub Pages serves a trusted HTTPS origin with a Web App Manifest and Service Worker (`tools/manifest.webmanifest`, `tools/sw.js`), Android Chrome lets you tap **Install App** (or **⋮ → Add to Home screen → Install**) to install it as a standalone home-screen app that launches offline in the field.
-
-> [!NOTE]
-> One-time GitHub setup: In your repository on GitHub, go to **Settings → Pages → Build and deployment → Source** and select **GitHub Actions** (GitHub Pages requires a public repository on free GitHub plans).
-
-**Option B — Local LAN HTTPS fallback (browser-only, no PWA install):**
-
+Local LAN fallback (no PWA install):
 ```bash
 python3 tools/serve_https.py
 ```
-
-Open `https://<your-lan-ip>:8443/kompi-debugger.html` and accept the self-signed certificate warning (Chrome disables PWA installation on self-signed HTTPS origins).
-
-From the debugger you can:
-- Connect to any `KOMPI-M-XXXX` or `KOMPI-S-XXXX` node
-- View live fleet positions on a map and raw reassembled JSON (with firmware version `fw`)
-- Inspect under-the-hood counters (`Diagnostics Stream` — GPS bytes/CRC, BLE bursts/RX, LoRa TX/RX/DIO1/RSSI/SNR, per-peer link health)
-- Switch node roles (`MASTER` / `SLAVE`) and trigger fleet-wide `AUTO`, `FORCE_ON`, or `LORA_ONLY` tests
-- **Flash firmware wirelessly via BLE OTA** (`7a1f0006` / `7a1f0007`) — either click **Load Latest Online Firmware** (auto-built on GitHub Pages) or pick a local `firmware.bin`
-
-> [!IMPORTANT]
-> Flash `v0.1.0`+ **once over USB** first so the board picks up the `default_16MB.csv` dual-OTA partition table (`app0` / `app1`). After that, future firmware updates can be done wirelessly over BLE from your phone.
 
 ---
 
@@ -167,9 +194,9 @@ From the debugger you can:
 |---|---|---|---|
 | Telemetry Stream | `7a1f0002-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Chunked (`[msg_id, idx, total]`) UTF-8 JSON array of fleet devices |
 | Config & Command | `7a1f0003-4b4f-4d50-4900-000000000001` | `READ`, `WRITE`, `NOTIFY` | Read config, write JSON settings/commands (`role`, `broadcast_lora_mode`, `lora_tx_test`, etc.), receive ACK |
-| Device Info | `7a1f0004-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Single-packet local node status (`fw`, `role`, `gps_fix`, `lora_state`, `vbat_mv`, `mtu`, peer counts) |
+| Device Info | `7a1f0004-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Single-packet local node status (`fw`, `board`, `role`, `gps_fix`, `lora_state`, `vbat_mv`, `mtu`, peer counts) |
 | Diagnostics Stream | `7a1f0005-4b4f-4d50-4900-000000000001` | `READ`, `NOTIFY` | Chunked (`[msg_id, idx, total]`) RF counters and per-peer link breakdown |
-| OTA Control | `7a1f0006-4b4f-4d50-4900-000000000001` | `READ`, `WRITE`, `NOTIFY` | BLE OTA JSON handshake (`start`, `commit`, `abort`) & progress/resend/error ACKs |
+| OTA Control | `7a1f0006-4b4f-4d50-4900-000000000001` | `READ`, `WRITE`, `NOTIFY` | BLE OTA JSON handshake (`start`, `commit`, `abort`, `status`) & progress/resend/error ACKs |
 | OTA Data | `7a1f0007-4b4f-4d50-4900-000000000001` | `WRITE`, `WRITE_NR` | Binary firmware chunks (`[offset_le32] + payload`) |
 
 Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](json-format.json):
@@ -178,7 +205,7 @@ Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](js
 [
   {
     "v": 1,
-    "fw": "0.1.3",
+    "fw": "0.2.0",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
@@ -197,7 +224,7 @@ See [`docs/BLE_APP_PROTOCOL.md`](docs/BLE_APP_PROTOCOL.md) for the complete spec
 | Command | Description |
 |---|---|
 | `help` | List all available commands |
-| `diag` | Run hardware self-check (MCU, Flash/PSRAM, VBAT, OLED probe, GPS UART/NMEA, BLE counters, LoRa TX self-test) |
+| `diag` | Run hardware self-check (MCU, Flash, VBAT, ST7735S TFT, UC6580 GPS UART/NMEA, BLE counters, LoRa TX self-test) |
 | `status` | Print local `Device Info` JSON snapshot |
 | `json` | Print current fleet JSON telemetry array |
 | `role master` / `role slave` | Set node role and save to NVS |

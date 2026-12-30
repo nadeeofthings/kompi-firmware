@@ -46,7 +46,7 @@ jobs:
         run: pip install --upgrade platformio
 
       - name: Build ESP32-S3 firmware
-        run: pio run -e heltec_wifi_lora_32_v4
+        run: pio run -e heltec_wireless_tracker_v2
 
       - name: Prepare static PWA site + firmware binary
         run: |
@@ -55,7 +55,7 @@ jobs:
           cp tools/manifest.webmanifest _site/manifest.webmanifest
           cp tools/sw.js _site/sw.js
           cp tools/icons/*.png _site/icons/
-          cp .pio/build/heltec_wifi_lora_32_v4/firmware.bin _site/firmware/kompi-v4.3.bin
+          cp .pio/build/heltec_wireless_tracker_v2/firmware.bin _site/firmware/kompi-tracker-v2.bin
           touch _site/.nojekyll
 
           python3 - <<'PY'
@@ -63,11 +63,11 @@ jobs:
           cfg = open("include/config.h", "r", encoding="utf-8").read()
           m = re.search(r'#define\s+KOMPI_FW_VERSION\s+"([^"]+)"', cfg)
           ver = m.group(1) if m else "0.0.0"
-          data = open("_site/firmware/kompi-v4.3.bin", "rb").read()
+          data = open("_site/firmware/kompi-tracker-v2.bin", "rb").read()
           meta = {
               "version": ver,
-              "board": "heltec_wifi_lora_32_v4.3",
-              "file": "./firmware/kompi-v4.3.bin",
+              "board": "heltec_wireless_tracker_v2",
+              "file": "./firmware/kompi-tracker-v2.bin",
               "size": len(data),
               "crc32": f"{zlib.crc32(data) & 0xFFFFFFFF:08X}",
               "sha256": hashlib.sha256(data).hexdigest(),

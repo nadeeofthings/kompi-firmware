@@ -287,6 +287,7 @@ void OtaManager::poll(uint32_t nowMs) {
         doc["mtu"] = cmdMtu;
         doc["max_size"] = maxSlotSize;
         doc["fw"] = KOMPI_FW_VERSION;
+        doc["board"] = KOMPI_BOARD_ID;
         std::string out;
         serializeJson(doc, out);
         notifyJson(out);
@@ -419,6 +420,7 @@ void OtaManager::poll(uint32_t nowMs) {
         } else {
             doc["state"] = "idle";
             doc["fw"] = KOMPI_FW_VERSION;
+            doc["board"] = KOMPI_BOARD_ID;
         }
         std::string out;
         serializeJson(doc, out);

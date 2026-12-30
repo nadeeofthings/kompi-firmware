@@ -45,6 +45,12 @@ public:
 
     bool isActive() const { return active_; }
     bool shouldReboot(uint32_t nowMs) const;
+    uint32_t receivedBytes() const { return receivedBytes_; }
+    uint32_t totalSize() const { return totalSize_; }
+    uint8_t progressPct() const {
+        if (!active_ || totalSize_ == 0) return 0;
+        return static_cast<uint8_t>((static_cast<uint64_t>(receivedBytes_) * 100ULL) / totalSize_);
+    }
 
 private:
     static constexpr size_t RING_CAP = 16;

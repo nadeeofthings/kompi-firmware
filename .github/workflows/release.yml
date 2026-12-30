@@ -41,25 +41,39 @@ jobs:
       - name: Install PlatformIO & build firmware
         run: |
           pip install --upgrade platformio
-          pio run -e heltec_wifi_lora_32_v4
+          pio run -e heltec_wireless_tracker_v2
 
-      - name: Prepare release asset & notes
+      - name: Prepare release assets & notes
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          ASSET="kompi-v4.3-${TAG}.bin"
-          cp .pio/build/heltec_wifi_lora_32_v4/firmware.bin "${ASSET}"
-          SHA256=$(sha256sum "${ASSET}" | awk '{print $1}')
-          CRC32=$(python3 -c "import zlib; print(f'{zlib.crc32(open(\"${ASSET}\",\"rb\").read())&0xFFFFFFFF:08X}')")
-          SIZE=$(wc -c < "${ASSET}")
+          APP_ASSET="kompi-tracker-v2-${TAG}.bin"
+          FACTORY_ASSET="kompi-tracker-v2-${TAG}-factory.bin"
+          BUILD_DIR=".pio/build/heltec_wireless_tracker_v2"
+          cp "${BUILD_DIR}/firmware.bin" "${APP_ASSET}"
+
+          ESPTOOL=$(find "${HOME}/.platformio/packages/tool-esptoolpy" -name "esptool.py" | head -n 1)
+          BOOT_APP0=$(find "${HOME}/.platformio/packages/framework-arduinoespressif32" -name "boot_app0.bin" | head -n 1)
+          python3 "${ESPTOOL}" --chip esp32s3 merge_bin \
+            --flash_mode dio --flash_freq 80m --flash_size 8MB \
+            -o "${FACTORY_ASSET}" \
+            0x0 "${BUILD_DIR}/bootloader.bin" \
+            0x8000 "${BUILD_DIR}/partitions.bin" \
+            0xe000 "${BOOT_APP0}" \
+            0x10000 "${BUILD_DIR}/firmware.bin"
+
+          SHA256=$(sha256sum "${APP_ASSET}" | awk '{print $1}')
+          CRC32=$(python3 -c "import zlib; print(f'{zlib.crc32(open(\"${APP_ASSET}\",\"rb\").read())&0xFFFFFFFF:08X}')")
+          SIZE=$(wc -c < "${APP_ASSET}")
           cat <<EOF > RELEASE_NOTES.md
-          ## Kompi Firmware ${TAG} (Heltec WiFi LoRa 32 V4.3 / KCT8103L)
+          ## Kompi Firmware ${TAG} (Heltec Wireless Tracker V2)
 
-          - **Asset:** \`${ASSET}\` (${SIZE} bytes)
+          - **BLE OTA Binary:** \`${APP_ASSET}\` (${SIZE} bytes)
+          - **Factory Full-Flash Binary (offset \`0x0\`):** \`${FACTORY_ASSET}\`
           - **CRC32 (BLE OTA):** \`${CRC32}\`
-          - **SHA-256:** \`${SHA256}\`
+          - **SHA-256 (OTA bin):** \`${SHA256}\`
 
-          Flash over USB once with PlatformIO (to enable the 16 MB dual-OTA partition table), then update wirelessly via **BLE OTA** inside the Kompi Web Debugger PWA.
+          Flash a brand-new Wireless Tracker V2 **once over USB** (run \`bash scripts/flash_mac.sh\` on macOS, \`pio run -e heltec_wireless_tracker_v2 -t upload\`, or flash \`${FACTORY_ASSET}\` at \`0x0\`) to install the 8 MB dual-OTA partition table (\`default_8MB.csv\`). After that, update wirelessly via **BLE OTA** inside the Kompi Web Debugger PWA.
           EOF
 
       - name: Create GitHub Release
@@ -68,7 +82,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "${TAG}" \
-            "kompi-v4.3-${TAG}.bin" \
+            "kompi-tracker-v2-${TAG}.bin" \
+            "kompi-tracker-v2-${TAG}-factory.bin" \
             --title "Kompi Firmware ${TAG}" \
             --notes-file RELEASE_NOTES.md \
             --generate-notes

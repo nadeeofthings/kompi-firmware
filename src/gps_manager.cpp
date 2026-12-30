@@ -52,6 +52,14 @@ uint64_t getEsp32RtcMs() {
 }  // namespace
 
 void GpsManager::init() {
+#if defined(KOMPI_BOARD_TRACKER_V2)
+    pinMode(PIN_GPS_PPS, INPUT);
+    pinMode(PIN_GPS_RST, OUTPUT);
+    digitalWrite(PIN_GPS_RST, LOW);
+    delay(20);
+    digitalWrite(PIN_GPS_RST, HIGH);
+    delay(80);
+#endif
     Serial1.begin(KOMPI_GPS_BAUD, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
 }
 

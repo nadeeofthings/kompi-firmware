@@ -2,6 +2,7 @@
 .pio/
 .pioenvs/
 .piolibdeps/
+.pio-venv/
 .clang_complete
 .gcc-flags.json
 

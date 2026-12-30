@@ -32,6 +32,8 @@ kompi::StatusLed      gStatusLed;
 
 uint32_t gLastBatteryMs   = 0;
 uint32_t gLastOledMs      = 0;
+uint32_t gLastOtaUiMs     = 0;
+uint8_t  gLastOtaUiPct    = 255;
 uint32_t gLastHeartbeatMs = 0;
 uint32_t gLastDiagPushMs  = 0;
 bool     gVerboseDebug    = true;
@@ -154,6 +156,7 @@ void triggerLoraTxSelfTest() {
 
 void runHardwareDiagnostics() {
     Serial.println("\n================ KOMPI HARDWARE DIAGNOSTICS ================");
+    Serial.printf("[BOARD] %s (%s)\n", KOMPI_BOARD_NAME, KOMPI_BOARD_ID);
     Serial.printf("[MCU]   Chip=%s Rev=%d Cores=%d CPU=%uMHz\n",
                   ESP.getChipModel(), ESP.getChipRevision(),
                   ESP.getChipCores(), ESP.getCpuFreqMHz());
@@ -165,6 +168,13 @@ void runHardwareDiagnostics() {
                   ESP.getHeapSize() / 1024U);
 
     kompi::BatteryStatus bat = gPower.sampleBattery();
+#if defined(KOMPI_BOARD_TRACKER_V2)
+    Serial.printf("[PWR]   VBAT=%umV (%u%%) Vext(GPIO%d)=ON\n",
+                  bat.vbatMv, bat.percent, PIN_VEXT_CTRL);
+    Serial.printf("[TFT]   ST7735S 160x80 SPI(FSPI CS=%d RST=%d DC=%d SCK=%d MOSI=%d BL=%d): %s\n",
+                  PIN_TFT_CS, PIN_TFT_RST, PIN_TFT_DC, PIN_TFT_SCLK, PIN_TFT_MOSI, PIN_TFT_BL,
+                  gDisplay.isScreenOn() ? "ON" : "SLEEP");
+#else
     Serial.printf("[PWR]   VBAT=%umV (%u%%) Vext=ON VGNSS=ON\n",
                   bat.vbatMv, bat.percent);
 
@@ -175,11 +185,17 @@ void runHardwareDiagnostics() {
                   gDisplay.isDetected() ? "OK (ACK)" : "NOT PRESENT (NACK)",
                   gDisplay.lastProbeError(),
                   i2cFound);
+#endif
 
     kompi::GpsFix fix = gGps.currentFix();
     kompi::GpsStats gpsSt = gGps.stats();
     uint32_t gpsAgeMs = (gpsSt.rxBytes > 0) ? (millis() - gpsSt.lastByteMs) : 0;
-    Serial.printf("[GPS]   UART1(RX=%d,TX=%d @%d) rxBytes=%lu lastByteAge=%lums fix=%s sats=%u ch=%lu okSentences=%lu badCrc=%lu\n",
+    Serial.printf("[GPS]   %s UART1(RX=%d,TX=%d @%d) rxBytes=%lu lastByteAge=%lums fix=%s sats=%u ch=%lu okSentences=%lu badCrc=%lu\n",
+#if defined(KOMPI_BOARD_TRACKER_V2)
+                  "UC6580",
+#else
+                  "NEO-6M",
+#endif
                   PIN_GPS_RX, PIN_GPS_TX, KOMPI_GPS_BAUD,
                   static_cast<unsigned long>(gpsSt.rxBytes),
                   static_cast<unsigned long>(gpsAgeMs),
@@ -324,7 +340,7 @@ void setup() {
 
     Serial.begin(115200);
     delay(400);
-    Serial.println("\n=== Kompi WiFi LoRa 32 V4 Firmware v" KOMPI_FW_VERSION " ===");
+    Serial.println("\n=== Kompi " KOMPI_BOARD_NAME " Firmware v" KOMPI_FW_VERSION " ===");
 
     gPower.init();
     kompi::BatteryStatus bootBat = gPower.lastBattery();
@@ -362,10 +378,14 @@ void setup() {
                   gBleMesh.deviceName(),
                   (cfg.role == kompi::DeviceRole::MASTER) ? "MASTER" : "SLAVE",
                   cfg.netId);
-    Serial.printf("[BOOT] Flash=%uMB PSRAM=%uKB OLED=%s VBAT=%umV(%u%%) LoRa=%s\n",
+    Serial.printf("[BOOT] Flash=%uMB PSRAM=%uKB Display=%s VBAT=%umV(%u%%) LoRa=%s\n",
                   ESP.getFlashChipSize() / (1024U * 1024U),
                   ESP.getPsramSize() / 1024U,
-                  gDisplay.isDetected() ? "OK" : "NONE",
+#if defined(KOMPI_BOARD_TRACKER_V2)
+                  "TFT_160x80",
+#else
+                  gDisplay.isDetected() ? "OLED_OK" : "NONE",
+#endif
                   bootBat.vbatMv,
                   bootBat.percent,
                   loraInitOk ? "OK" : "FAIL");
@@ -399,21 +419,30 @@ void loop() {
         digitalWrite(
             PIN_STATUS_LED,
             gStatusLed.evaluate(nowMs, kompi::LedLinkState::NO_SIGNAL, true) ? HIGH : LOW);
+        uint8_t pct = gOta.progressPct();
+        if (pct != gLastOtaUiPct || (nowMs - gLastOtaUiMs) >= 250UL) {
+            gLastOtaUiPct = pct;
+            gLastOtaUiMs = nowMs;
+            gDisplay.renderOta(pct, gOta.receivedBytes(), gOta.totalSize());
+        }
         delay(1);
         return;
     }
+    gLastOtaUiPct = 255;
 
     gGps.poll();
+    gDisplay.tick(nowMs);
 
     kompi::ButtonEvent btn = gDisplay.pollButton(nowMs);
     if (btn == kompi::ButtonEvent::SHORT_PRESS) {
-        gDisplay.toggleScreen();
-        if (gVerboseDebug) Serial.println("[UI] Button short press -> OLED toggled");
+        gDisplay.toggleScreen(nowMs);
+        if (gVerboseDebug) Serial.printf("[UI] Button short press -> Display %s\n", gDisplay.isScreenOn() ? "ON" : "SLEEP");
     } else if (btn == kompi::ButtonEvent::LONG_PRESS_3S) {
         kompi::TrackerConfig cfg = gEngine.config();
         cfg.role = (cfg.role == kompi::DeviceRole::MASTER)
                        ? kompi::DeviceRole::SLAVE
                        : kompi::DeviceRole::MASTER;
+        gDisplay.wakeScreen(nowMs);
         applyConfigChange(cfg, nowMs);
     }
 

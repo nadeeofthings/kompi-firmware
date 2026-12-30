@@ -3,10 +3,22 @@
 #include <stdint.h>
 
 #define KOMPI_FW_MAJOR               0U
-#define KOMPI_FW_MINOR               1U
-#define KOMPI_FW_PATCH               3U
-#define KOMPI_FW_VERSION             "0.1.3"
+#define KOMPI_FW_MINOR               2U
+#define KOMPI_FW_PATCH               0U
+#define KOMPI_FW_VERSION             "0.2.0"
 #define KOMPI_NODE_INFO_INTERVAL_MS  15000UL
+
+#if defined(KOMPI_BOARD_TRACKER_V2)
+#define KOMPI_BOARD_ID               "heltec_wireless_tracker_v2"
+#define KOMPI_BOARD_NAME             "Heltec Wireless Tracker V2"
+#define KOMPI_HW_REV                 20U
+#define KOMPI_GPS_BAUD               115200
+#else
+#define KOMPI_BOARD_ID               "heltec_wifi_lora_32_v4.3"
+#define KOMPI_BOARD_NAME             "Heltec WiFi LoRa 32 V4"
+#define KOMPI_HW_REV                 43U
+#define KOMPI_GPS_BAUD               9600
+#endif
 
 // --- BLE GATT UUIDs (Kompi Custom Service) ---
 #define KOMPI_SERVICE_UUID           "7a1f0001-4b4f-4d50-4900-000000000001"
@@ -64,12 +76,10 @@
 #define KOMPI_BLE_DEFAULT_MTU            23
 #define KOMPI_BLE_PREFERRED_MTU          517
 
-// --- GPS UART ---
-#define KOMPI_GPS_BAUD                   9600
-
 // --- UI / Button / Status LED ---
 #define KOMPI_BTN_LONG_PRESS_MS          3000UL
 #define KOMPI_OLED_UPDATE_MS             500UL
+#define KOMPI_TFT_AUTO_OFF_MS            60000UL
 #define KOMPI_BATTERY_SAMPLE_MS          5000UL
 #define KOMPI_LOW_BAT_ON_PCT             20U
 #define KOMPI_LOW_BAT_OFF_PCT            25U

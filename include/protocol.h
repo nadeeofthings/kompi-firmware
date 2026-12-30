@@ -73,6 +73,9 @@ int8_t gc1109TargetDbmToSx1262Power(int8_t targetDbm);
 /// Compute SX1262 SetTxParams dBm setting for Heltec WiFi LoRa 32 V4.3 KCT8103L FEM.
 int8_t kct8103lTargetDbmToSx1262Power(int8_t targetDbm);
 
+/// Compute SX1262 SetTxParams dBm setting for Heltec Wireless Tracker V2 KCT8103L FEM.
+int8_t kct8103lTrackerV2TargetDbmToSx1262Power(int8_t targetDbm);
+
 /// Pack/unpack semver + hardware revision into 32-bit PKT_MAGIC_NODE_INFO payload.
 uint32_t packFirmwareVersion(uint8_t major, uint8_t minor, uint8_t patch, uint8_t hwRev = 0);
 void unpackFirmwareVersion(uint32_t packed, uint8_t& major, uint8_t& minor, uint8_t& patch, uint8_t& hwRev);

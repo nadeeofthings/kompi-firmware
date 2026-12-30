@@ -96,6 +96,13 @@ void testMacToIdAndGc1109Curve() {
     assert(kompi::kct8103lTargetDbmToSx1262Power(0) == -9);
     assert(kompi::kct8103lTargetDbmToSx1262Power(35) == 22);
 
+    // Heltec Wireless Tracker V2 KCT8103L curve verification:
+    assert(kompi::kct8103lTrackerV2TargetDbmToSx1262Power(22) == 8);
+    assert(kompi::kct8103lTrackerV2TargetDbmToSx1262Power(27) == 15);
+    assert(kompi::kct8103lTrackerV2TargetDbmToSx1262Power(28) == 21);
+    assert(kompi::kct8103lTrackerV2TargetDbmToSx1262Power(0) == -9);
+    assert(kompi::kct8103lTrackerV2TargetDbmToSx1262Power(35) == 22);
+
     std::printf("[PASS] testMacToIdAndGc1109Curve\n");
 }
 
@@ -438,6 +445,7 @@ void testOtaProtocolAndFwVersionJson() {
     std::string devInfo;
     eng.serializeDeviceInfoJson(KOMPI_FW_VERSION, "KOMPI-M-5566", dc, devInfo);
     assert(devInfo.find("\"fw\":\"" KOMPI_FW_VERSION "\"") != std::string::npos);
+    assert(devInfo.find("\"board\":\"" KOMPI_BOARD_ID "\"") != std::string::npos);
     assert(devInfo.find("\"mtu\":517") != std::string::npos);
 
     std::string diagJson;

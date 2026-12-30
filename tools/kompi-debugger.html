@@ -385,6 +385,7 @@
       chOtaCtrl: null,
       chOtaData: null,
       lastJsonStr: "[]",
+      deviceBoard: null,
       fleet: [],
       map: null,
       markers: new Map(),
@@ -393,6 +394,7 @@
         bytes: null,
         crc32Hex: "",
         label: "",
+        metaBoard: null,
         busy: false,
         aborted: false,
         waiter: null,
@@ -435,6 +437,7 @@
         $("diagStreamBadge").textContent = "Diag: --";
         $("diagStreamBadge").className = "badge";
         $("otaDeviceFw").textContent = "--";
+        state.deviceBoard = null;
         state.chOtaCtrl = null;
         state.chOtaData = null;
         if (state.ota.waiter) {
@@ -620,7 +623,9 @@
     function applyDevInfoToUi(info) {
       const fwTag = info.fw ? ` · v${info.fw}` : "";
       $("stNameRole").textContent = `${info.name || "--"} (${info.role || "--"})${fwTag}`;
-      $("otaDeviceFw").textContent = info.fw ? `v${info.fw}` : "--";
+      state.deviceBoard = info.board || null;
+      const boardShort = info.board ? ` (${info.board})` : "";
+      $("otaDeviceFw").textContent = info.fw ? `v${info.fw}${boardShort}` : "--";
       $("stBat").textContent = `${info.battery ?? "--"}% (${info.vbat_mv ?? "--"} mV)`;
       $("stGps").textContent = info.gps_fix ? `FIX (${info.sats ?? 0} sats)` : `NO FIX (${info.sats ?? 0} sats)`;
       $("stLora").textContent = `${info.lora_mode || "AUTO"} / ${info.lora_state || "--"}`;
@@ -684,7 +689,9 @@
       if (meta.crc32 && actualCrc !== String(meta.crc32).toUpperCase()) {
         throw new Error(`Downloaded binary CRC mismatch (${actualCrc} != ${meta.crc32})`);
       }
-      loadOtaImage(buf, `v${meta.version || "?"} (online)`);
+      state.ota.metaBoard = meta.board || null;
+      const boardHint = meta.board ? `, ${meta.board}` : "";
+      loadOtaImage(buf, `v${meta.version || "?"} (online${boardHint})`);
     }
 
     function waitOtaStatus(timeoutMs = 15000) {
@@ -742,10 +749,13 @@
 
     async function runBleOta() {
       if (!state.chOtaCtrl || !state.chOtaData) {
-        throw new Error("Connected board firmware does not support BLE OTA yet (flash v0.1.0 via USB once)");
+        throw new Error("Connected board firmware does not support BLE OTA yet (flash via USB once)");
       }
       if (!state.ota.bytes) {
         throw new Error("Load a firmware .bin first");
+      }
+      if (state.deviceBoard && state.ota.metaBoard && state.deviceBoard !== state.ota.metaBoard) {
+        throw new Error(`Board mismatch: firmware is for ${state.ota.metaBoard}, connected device is ${state.deviceBoard}`);
       }
 
       const img = state.ota.bytes;
@@ -784,6 +794,9 @@
           break;
         }
         if (!readyMsg || readyMsg.state !== "ready") {
+          if (readyMsg && readyMsg.state === "idle") {
+            throw new Error("Unexpected start reply: idle (try toggling phone Bluetooth OFF/ON to clear Android GATT cache)");
+          }
           throw new Error(readyMsg ? (readyMsg.code || readyMsg.detail || `Unexpected start reply: ${readyMsg.state}`) : "No OTA start reply");
         }
 
@@ -977,7 +990,7 @@
         } catch {
           state.chOtaCtrl = null;
           state.chOtaData = null;
-          logEvent("Note: Connected board does not expose BLE OTA (7a1f0006/0007). Flash v0.1.0+ via USB once to enable OTA.", true);
+          logEvent("Note: Connected board does not expose BLE OTA (7a1f0006/0007). Flash latest firmware via USB once to enable OTA.", true);
         }
 
         state.chTelemetry.addEventListener("characteristicvaluechanged", (e) => handleTelemetryPacket(e.target.value));

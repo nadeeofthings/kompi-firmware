@@ -226,6 +226,25 @@ int8_t gc1109TargetDbmToSx1262Power(int8_t targetDbm) {
     return static_cast<int8_t>(raw);
 }
 
+namespace {
+
+template <size_t N>
+int8_t convertKct8103lGainTable(int8_t targetDbm, const uint16_t (&txGain)[N]) {
+    int p = static_cast<int>(targetDbm);
+    for (size_t radioDbm = 0; radioDbm < N; ++radioDbm) {
+        int total = static_cast<int>(radioDbm) + static_cast<int>(txGain[radioDbm]);
+        if ((total > p) || ((radioDbm == N - 1) && (total <= p))) {
+            p -= static_cast<int>(txGain[radioDbm]);
+            break;
+        }
+    }
+    if (p > 22) p = 22;
+    if (p < -9) p = -9;
+    return static_cast<int8_t>(p);
+}
+
+}  // namespace
+
 int8_t kct8103lTargetDbmToSx1262Power(int8_t targetDbm) {
     // Heltec WiFi LoRa 32 V4.3 (KCT8103L FEM) powerConversion table
     // from Heltec_ESP32-master/src/driver/sx126x.c
@@ -233,18 +252,17 @@ int8_t kct8103lTargetDbmToSx1262Power(int8_t targetDbm) {
         13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
         13, 13, 13, 12, 12, 11, 11, 10, 9,  8,  7
     };
-    constexpr size_t N = sizeof(kct8103l_tx_gain) / sizeof(kct8103l_tx_gain[0]);
-    int p = static_cast<int>(targetDbm);
-    for (size_t radioDbm = 0; radioDbm < N; ++radioDbm) {
-        int total = static_cast<int>(radioDbm) + static_cast<int>(kct8103l_tx_gain[radioDbm]);
-        if ((total > p) || ((radioDbm == N - 1) && (total <= p))) {
-            p -= static_cast<int>(kct8103l_tx_gain[radioDbm]);
-            break;
-        }
-    }
-    if (p > 22) p = 22;
-    if (p < -9) p = -9;
-    return static_cast<int8_t>(p);
+    return convertKct8103lGainTable(targetDbm, kct8103l_tx_gain);
+}
+
+int8_t kct8103lTrackerV2TargetDbmToSx1262Power(int8_t targetDbm) {
+    // Heltec Wireless Tracker V2 (KCT8103L FEM) powerConversion table
+    // from Heltec_ESP32/src/driver/sx126x.c
+    static const uint16_t kct8103l_tx_gain[] = {
+        14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
+        13, 13, 13, 12, 12, 11, 10, 9,  8,  7
+    };
+    return convertKct8103lGainTable(targetDbm, kct8103l_tx_gain);
 }
 
 uint32_t packFirmwareVersion(uint8_t major, uint8_t minor, uint8_t patch, uint8_t hwRev) {
