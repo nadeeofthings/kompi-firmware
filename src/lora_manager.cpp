@@ -359,6 +359,24 @@ void LoraManager::sleepAndPowerDownFem() {
     state_ = LoraRadioState::IDLE;
 }
 
+void LoraManager::deepSleep() {
+    if (initialized_) {
+        gRadio.sleep(false);  // Cold sleep (~0.6 uA) for full power-off
+    }
+    femPowerOff();
+    gLoraSpi.end();
+    pinMode(PIN_LORA_NSS, ANALOG);
+    pinMode(PIN_LORA_SCK, ANALOG);
+    pinMode(PIN_LORA_MOSI, ANALOG);
+    pinMode(PIN_LORA_MISO, ANALOG);
+    pinMode(PIN_LORA_RST, ANALOG);
+    pinMode(PIN_LORA_BUSY, ANALOG);
+    pinMode(PIN_LORA_DIO1, ANALOG);
+    wantRx_ = false;
+    initialized_ = false;
+    state_ = LoraRadioState::IDLE;
+}
+
 const char* LoraManager::stateString() const {
     switch (state_) {
         case LoraRadioState::RX_LISTENING:   return "RX_ON";

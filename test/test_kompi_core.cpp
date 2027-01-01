@@ -754,6 +754,49 @@ void testLoraRegionConfigAndBroadcast() {
     std::printf("[PASS] testLoraRegionConfigAndBroadcast\n");
 }
 
+void testPowerOffControlBroadcast() {
+    const uint8_t mMac[6] = {0xAA, 0x10, 0x20, 0x30, 0x40, 0x50};
+    const uint8_t sMac[6] = {0xBB, 0x10, 0x20, 0x30, 0x40, 0x60};
+    kompi::TrackerConfig mCfg{}, sCfg{};
+    mCfg.role = kompi::DeviceRole::MASTER;
+    sCfg.role = kompi::DeviceRole::SLAVE;
+
+    kompi::TrackerEngine master, slave;
+    master.init(mMac, mCfg, 0);
+    slave.init(sMac, sCfg, 0);
+
+    kompi::MeshPacket ctrl = master.buildControlPacket(
+        kompi::CTRL_CMD_POWER_OFF,
+        0,
+        KOMPI_MESH_MAX_TTL,
+        1000);
+    uint8_t wire[kompi::MESH_PACKET_SIZE];
+    kompi::encodePacket(ctrl, wire);
+    kompi::MeshPacket decoded{};
+    assert(kompi::decodeAndValidatePacket(wire, sizeof(wire), mCfg.netId, decoded));
+
+    auto act = slave.onRxBlePacket(decoded, -45, 1050);
+    assert(act.powerOffApplied);
+    assert(act.shouldRelay);
+    assert(act.relayPkt.ttl() == KOMPI_MESH_MAX_TTL - 1);
+
+    // Duplicate BLE packet ignored
+    auto dup = slave.onRxBlePacket(decoded, -45, 1100);
+    assert(!dup.powerOffApplied);
+    assert(!dup.shouldRelay);
+
+    // LoRa delivery path also applies power_off and preserves TTL decrement
+    kompi::MeshPacket loraCtrl = decoded;
+    loraCtrl.seq = 77;
+    loraCtrl.setTtl(2);
+    auto loraAct = slave.onRxLoraPacket(loraCtrl, -95, 5.0f, 1200);
+    assert(loraAct.powerOffApplied);
+    assert(loraAct.shouldRelay);
+    assert(loraAct.relayPkt.ttl() == 1);
+
+    std::printf("[PASS] testPowerOffControlBroadcast\n");
+}
+
 }  // namespace
 
 int main() {
@@ -767,6 +810,7 @@ int main() {
     testStatusLedPatternsAndHysteresis();
     testNodeInfoFwPropagation();
     testLoraRegionConfigAndBroadcast();
+    testPowerOffControlBroadcast();
     std::printf("ALL KOMPI CORE TESTS PASSED!\n");
     return 0;
 }

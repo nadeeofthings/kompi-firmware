@@ -50,6 +50,9 @@ public:
     /// Put SX1262 to sleep and power down GC1109 FEM completely.
     void sleepAndPowerDownFem();
 
+    /// Put SX1262 into cold sleep, power down FEM, and end SPI before ESP32 deep sleep.
+    void deepSleep();
+
     LoraRadioState state() const { return state_; }
     const char*    stateString() const;
     LoraStats      stats() const { return stats_; }

@@ -112,7 +112,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 | Field | Type | Description |
 |---|---|---|
 | `v` | integer | Schema version (`1`). |
-| `fw` | string \| null | Firmware semver string (e.g. `"0.2.2"`). Populated for the connected Master and for `v0.1.2`+ peers once their `PKT_MAGIC_NODE_INFO` (`0x14`) mesh frame arrives; `null` for pre-`0.1.2` peers or before first info frame. |
+| `fw` | string \| null | Firmware semver string (e.g. `"0.2.3"`). Populated for the connected Master and for `v0.1.2`+ peers once their `PKT_MAGIC_NODE_INFO` (`0x14`) mesh frame arrives; `null` for pre-`0.1.2` peers or before first info frame. |
 | `id` | string | 32 uppercase hex characters (`SHA-256(esp32_mac)[0..15]`). Stable per physical device across reboots and Master/Slave role changes. |
 | `lat` | number | Latitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
 | `lon` | number | Longitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
@@ -174,6 +174,8 @@ Plain UTF-8 JSON (not chunked; must fit in `< 400` bytes).
 | `request_diag` | `true` | Immediately pushes a fresh chunked diagnostics object on `7a1f0005-...`. |
 | `lora_tx_test` | `true` | Fires a single blocking LoRa TX self-test packet and updates `lora_tx_ok`/`lora_tx_fail`. |
 | `reboot` | `true` | Sends ACK notification, then restarts ESP32 after 250 ms. |
+| `power_off` | `true` | Sends ACK notification, shows a shutdown banner on TFT, and puts this node into deep sleep (~15–25 µA) after ~350 ms. Hold `USER` (`GPIO0`) for `1.5 s` to power back ON. |
+| `broadcast_power_off` | `true` | Sends ACK notification, broadcasts `CTRL_CMD_POWER_OFF` (`0x03`) over BLE Mesh + LoRa for ~900 ms so reachable peers relay and sleep too, then puts the connected Master into deep sleep. |
 
 ### Supported LoRa Regions & Regulatory Defaults
 
@@ -187,6 +189,11 @@ Plain UTF-8 JSON (not chunked; must fit in `< 400` bytes).
 > - **Recommended UX:** Present a region selector (`AU915`, `EU868 (Europe/France)`, `US915`) populated from `Config READ` (`lora_region`).
 > - To configure only the connected node (e.g., an already-paired tracker), write `{"lora_region": "EU868"}` — firmware automatically sets `869525000` Hz, saves to NVS, and notifies back the updated `Config` ACK + `Device Info`.
 > - To provision a whole fleet in France/Europe while Nodes are in BLE range, write `{"broadcast_lora_region": "EU868"}` to the connected Master. Nodes that were temporarily out of range will only hear LoRa after switching, so any standalone unit can also be switched directly via BLE Config (`{"lora_region": "EU868"}`).
+>
+> **Soft Power Off & Wake Behavior (Mobile App Note):**
+> - Writing `{"power_off": true}` puts the connected tracker into deep sleep (cuts `Vext` to GNSS/TFT, cold-sleeps SX1262 + FEM) after ~350 ms so the `NOTIFY` ACK arrives cleanly; expect a BLE `gattserverdisconnected` event immediately afterward.
+> - Writing `{"broadcast_power_off": true}` sends a flood control frame across both BLE Mesh and LoRa for ~900 ms before the Master itself sleeps.
+> - To turn a sleeping tracker back ON, press and **hold `USER` (`GPIO0`) for 1.5 s** (an accidental short tap wakes briefly, sees release, and returns to deep sleep immediately).
 
 ### `NOTIFY` ACK Response (After `WRITE`)
 ```json
@@ -221,7 +228,7 @@ Plain UTF-8 JSON (`READ` / `NOTIFY`), single packet:
   "id": "D41D8CD98F00B204E9800998ECF8427E",
   "name": "KOMPI-M-427E",
   "role": "MASTER",
-  "fw": "0.2.2",
+  "fw": "0.2.3",
   "board": "heltec_wireless_tracker_v2",
   "battery": 87,
   "vbat_mv": 4050,
@@ -368,7 +375,7 @@ Write UTF-8 JSON commands (must subscribe to `NOTIFY` first):
   ```
   Device prepares `Update.begin(size, U_FLASH)` on `loop()` and notifies:
   ```json
-  {"state": "ready", "chunk_size": 480, "window": 4, "mtu": 517, "max_size": 3342336, "fw": "0.2.2", "board": "heltec_wireless_tracker_v2"}
+  {"state": "ready", "chunk_size": 480, "window": 4, "mtu": 517, "max_size": 3342336, "fw": "0.2.3", "board": "heltec_wireless_tracker_v2"}
   ```
 - **Commit after all bytes sent:**
   ```json

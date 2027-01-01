@@ -81,6 +81,7 @@ struct RxAction {
     LoraModeConfig newLoraMode    = LoraModeConfig::AUTO;
     bool           regionApplied  = false;
     LoraRegion     newLoraRegion  = LoraRegion::AU915;
+    bool           powerOffApplied = false;
 };
 
 struct EngineTickActions {

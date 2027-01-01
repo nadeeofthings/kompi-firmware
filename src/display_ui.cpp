@@ -22,14 +22,17 @@ constexpr uint8_t  TFT_YSTART = 24;
 
 // ST7735S color palette (RGB565)
 constexpr uint16_t COL_BG       = 0x0841;  // Dark slate
-constexpr uint16_t COL_HDR_MSTR = 0x1A7B;  // Deep sky blue
-constexpr uint16_t COL_HDR_SLAV = 0x03B3;  // Teal
-constexpr uint16_t COL_HDR_OTA  = 0xCA80;  // Amber
-constexpr uint16_t COL_WHITE    = 0xFFFF;
-constexpr uint16_t COL_MUTED    = 0x8430;  // Muted gray
-constexpr uint16_t COL_GREEN    = 0x2EE9;
-constexpr uint16_t COL_YELLOW   = 0xFE60;
-constexpr uint16_t COL_RED      = 0xF9A6;
+constexpr uint16_t COL_HDR_MSTR    = 0x1A7B;  // Deep sky blue
+constexpr uint16_t COL_HDR_SLAV    = 0x03B3;  // Teal
+constexpr uint16_t COL_HDR_OTA     = 0xCA80;  // Amber
+constexpr uint16_t COL_HDR_PWR_OFF = 0x9000;  // Deep red
+constexpr uint16_t COL_HDR_PWR_ON  = 0x04A3;  // Deep green
+constexpr uint16_t COL_WHITE       = 0xFFFF;
+constexpr uint16_t COL_MUTED       = 0x8430;  // Muted gray
+constexpr uint16_t COL_GREEN       = 0x2EE9;
+constexpr uint16_t COL_YELLOW      = 0xFE60;
+constexpr uint16_t COL_ORANGE      = 0xFD20;
+constexpr uint16_t COL_RED         = 0xF9A6;
 constexpr uint16_t COL_CYAN     = 0x3E5F;
 constexpr uint16_t COL_BAR_BG   = 0x2124;
 
@@ -297,9 +300,21 @@ void initSt7735Panel() {
 
 }  // namespace
 
-void DisplayUi::init() {
+void DisplayUi::initPanelOnly() {
     pinMode(PIN_USER_BTN, INPUT_PULLUP);
-    initSt7735Panel();
+    if (!panelInitialized_) {
+        initSt7735Panel();
+        panelInitialized_ = true;
+    }
+    probeErr_ = 0;
+    detected_ = true;
+    screenOn_ = true;
+    otaScreenActive_ = false;
+    lastWakeMs_ = millis();
+}
+
+void DisplayUi::init() {
+    initPanelOnly();
 
     fbFillRect(0, 0, TFT_W, TFT_H, COL_BG);
     fbFillRect(0, 0, TFT_W, 16, COL_HDR_SLAV);
@@ -307,12 +322,15 @@ void DisplayUi::init() {
     fbDrawText(4, 28, "Initializing...", COL_CYAN);
     fbDrawText(4, 44, "FW v" KOMPI_FW_VERSION, COL_MUTED);
     tftFlush();
+}
 
-    probeErr_ = 0;
-    detected_ = true;
-    screenOn_ = true;
-    otaScreenActive_ = false;
-    lastWakeMs_ = millis();
+void DisplayUi::ignoreUntilButtonRelease() {
+    if (digitalRead(PIN_USER_BTN) == LOW) {
+        waitForRelease_ = true;
+        btnLastDown_ = false;
+        longFired_ = false;
+        powerHoldAnimActive_ = false;
+    }
 }
 
 void DisplayUi::scanI2c(uint8_t& outFoundAddr) {
@@ -419,9 +437,88 @@ void DisplayUi::render(
     fbDrawText(4, 58, line, COL_MUTED);
 
     // Row 5: Button hint
-    fbDrawText(4, 70, "BTN:Scr  Hold3s:Role", 0x52AA);
+    fbDrawText(4, 70, "BTN:Scr  Hold3s:Off", 0x52AA);
 
     tftFlush();
+}
+
+void DisplayUi::renderHoldProgress(
+    const char* title,
+    const char* hint,
+    uint8_t pct,
+    uint8_t countdownSec,
+    bool isPowerOn) {
+    otaScreenActive_ = false;
+    wakeScreen(millis());
+    if (pct > 100) pct = 100;
+
+    fbFillRect(0, 0, TFT_W, TFT_H, COL_BG);
+    fbFillRect(0, 0, TFT_W, 15, isPowerOn ? COL_HDR_PWR_ON : COL_HDR_PWR_OFF);
+    fbDrawText(4, 4, title ? title : "", COL_WHITE);
+
+    constexpr int bx = 8;
+    constexpr int by = 22;
+    constexpr int bw = TFT_W - 16;
+    constexpr int bh = 13;
+    fbFillRect(bx, by, bw, bh, COL_BAR_BG);
+    int fillW = (bw * static_cast<int>(pct)) / 100;
+    if (fillW > 0) {
+        uint16_t barCol = isPowerOn ? COL_GREEN : ((pct < 60) ? COL_ORANGE : COL_RED);
+        fbFillRect(bx, by, fillW, bh, barCol);
+    }
+
+    char centerStr[12];
+    if (!isPowerOn && countdownSec > 0) {
+        snprintf(centerStr, sizeof(centerStr), "%u", static_cast<unsigned>(countdownSec));
+    } else if (!isPowerOn && pct >= 100) {
+        snprintf(centerStr, sizeof(centerStr), "OFF");
+    } else {
+        snprintf(centerStr, sizeof(centerStr), "%u%%", static_cast<unsigned>(pct));
+    }
+    int cw = static_cast<int>(std::strlen(centerStr)) * 12;
+    int cx = (TFT_W - cw) / 2;
+    fbDrawText(cx < 4 ? 4 : cx, 42, centerStr, isPowerOn ? COL_GREEN : COL_WHITE, 2);
+
+    if (hint && hint[0] != '\0') {
+        fbDrawText(4, 66, hint, COL_MUTED);
+    }
+    tftFlush();
+}
+
+void DisplayUi::renderShutdownNotice(const char* title, const char* subtitle) {
+    otaScreenActive_ = false;
+    wakeScreen(millis());
+
+    fbFillRect(0, 0, TFT_W, TFT_H, COL_BG);
+    fbFillRect(0, 0, TFT_W, 15, COL_HDR_PWR_OFF);
+    fbDrawText(4, 4, title ? title : "SHUTTING DOWN", COL_WHITE);
+    fbFillRect(8, 25, TFT_W - 16, 12, COL_RED);
+    if (subtitle && subtitle[0] != '\0') {
+        fbDrawText(8, 48, subtitle, COL_WHITE);
+    }
+    tftFlush();
+}
+
+void DisplayUi::powerDownForSleep() {
+    pinMode(PIN_TFT_BL, OUTPUT);
+    digitalWrite(PIN_TFT_BL, LOW);
+    if (panelInitialized_) {
+        tftCmd(0x28);  // DISPOFF
+        tftCmd(0x10);  // SLPIN
+        gTftSpi.end();
+        panelInitialized_ = false;
+    }
+    pinMode(PIN_TFT_CS, OUTPUT);
+    pinMode(PIN_TFT_RST, OUTPUT);
+    pinMode(PIN_TFT_DC, OUTPUT);
+    pinMode(PIN_TFT_SCLK, OUTPUT);
+    pinMode(PIN_TFT_MOSI, OUTPUT);
+    digitalWrite(PIN_TFT_CS, LOW);
+    digitalWrite(PIN_TFT_RST, LOW);
+    digitalWrite(PIN_TFT_DC, LOW);
+    digitalWrite(PIN_TFT_SCLK, LOW);
+    digitalWrite(PIN_TFT_MOSI, LOW);
+    screenOn_ = false;
 }
 
 void DisplayUi::renderOta(uint8_t pct, uint32_t received, uint32_t total) {
@@ -458,24 +555,49 @@ void DisplayUi::renderOta(uint8_t pct, uint32_t received, uint32_t total) {
 
 ButtonEvent DisplayUi::pollButton(uint32_t nowMs) {
     bool down = (digitalRead(PIN_USER_BTN) == LOW);
+    if (waitForRelease_) {
+        if (!down) {
+            waitForRelease_ = false;
+            btnLastDown_ = false;
+            longFired_ = false;
+            powerHoldAnimActive_ = false;
+        }
+        return ButtonEvent::NONE;
+    }
+
     if (down && !btnLastDown_) {
         btnLastDown_ = true;
         longFired_ = false;
+        powerHoldAnimActive_ = false;
         btnDownMs_ = nowMs;
         return ButtonEvent::NONE;
     }
 
     if (down && btnLastDown_) {
-        if (!longFired_ && (nowMs - btnDownMs_) >= KOMPI_BTN_LONG_PRESS_MS) {
+        uint32_t held = nowMs - btnDownMs_;
+        if (!longFired_ && held >= KOMPI_BTN_POWER_OFF_MS) {
             longFired_ = true;
-            return ButtonEvent::LONG_PRESS_3S;
+            powerHoldAnimActive_ = false;
+            return ButtonEvent::POWER_OFF_CONFIRMED;
+        }
+        if (!longFired_ && held >= KOMPI_BTN_HOLD_ANIM_START_MS) {
+            powerHoldAnimActive_ = true;
         }
         return ButtonEvent::NONE;
     }
 
     if (!down && btnLastDown_) {
+        bool wasAnim = powerHoldAnimActive_;
+        uint32_t held = nowMs - btnDownMs_;
         btnLastDown_ = false;
-        if (!longFired_ && (nowMs - btnDownMs_) >= 40) {
+        powerHoldAnimActive_ = false;
+        if (longFired_) {
+            return ButtonEvent::NONE;
+        }
+        if (wasAnim) {
+            return ButtonEvent::POWER_OFF_CANCELLED;
+        }
+        if (held >= 40) {
             return ButtonEvent::SHORT_PRESS;
         }
     }
@@ -493,6 +615,10 @@ namespace kompi {
 
 namespace {
 SSD1306Wire gOled(0x3C, PIN_OLED_SDA, PIN_OLED_SCL, GEOMETRY_128_64, I2C_ONE, 400000);
+}
+
+void DisplayUi::initPanelOnly() {
+    pinMode(PIN_USER_BTN, INPUT_PULLUP);
 }
 
 void DisplayUi::init() {
@@ -604,6 +730,37 @@ void DisplayUi::render(
     gOled.display();
 }
 
+void DisplayUi::ignoreUntilButtonRelease() {
+    if (digitalRead(PIN_USER_BTN) == LOW) {
+        waitForRelease_ = true;
+        btnLastDown_ = false;
+        longFired_ = false;
+        powerHoldAnimActive_ = false;
+    }
+}
+
+void DisplayUi::renderHoldProgress(
+    const char* title,
+    const char* hint,
+    uint8_t pct,
+    uint8_t countdownSec,
+    bool isPowerOn) {
+    (void)title;
+    (void)hint;
+    (void)pct;
+    (void)countdownSec;
+    (void)isPowerOn;
+}
+
+void DisplayUi::renderShutdownNotice(const char* title, const char* subtitle) {
+    (void)title;
+    (void)subtitle;
+}
+
+void DisplayUi::powerDownForSleep() {
+    sleepScreen();
+}
+
 void DisplayUi::renderOta(uint8_t pct, uint32_t received, uint32_t total) {
     (void)pct;
     (void)received;
@@ -612,24 +769,49 @@ void DisplayUi::renderOta(uint8_t pct, uint32_t received, uint32_t total) {
 
 ButtonEvent DisplayUi::pollButton(uint32_t nowMs) {
     bool down = (digitalRead(PIN_USER_BTN) == LOW);
+    if (waitForRelease_) {
+        if (!down) {
+            waitForRelease_ = false;
+            btnLastDown_ = false;
+            longFired_ = false;
+            powerHoldAnimActive_ = false;
+        }
+        return ButtonEvent::NONE;
+    }
+
     if (down && !btnLastDown_) {
         btnLastDown_ = true;
         longFired_ = false;
+        powerHoldAnimActive_ = false;
         btnDownMs_ = nowMs;
         return ButtonEvent::NONE;
     }
 
     if (down && btnLastDown_) {
-        if (!longFired_ && (nowMs - btnDownMs_) >= KOMPI_BTN_LONG_PRESS_MS) {
+        uint32_t held = nowMs - btnDownMs_;
+        if (!longFired_ && held >= KOMPI_BTN_POWER_OFF_MS) {
             longFired_ = true;
-            return ButtonEvent::LONG_PRESS_3S;
+            powerHoldAnimActive_ = false;
+            return ButtonEvent::POWER_OFF_CONFIRMED;
+        }
+        if (!longFired_ && held >= KOMPI_BTN_HOLD_ANIM_START_MS) {
+            powerHoldAnimActive_ = true;
         }
         return ButtonEvent::NONE;
     }
 
     if (!down && btnLastDown_) {
+        bool wasAnim = powerHoldAnimActive_;
+        uint32_t held = nowMs - btnDownMs_;
         btnLastDown_ = false;
-        if (!longFired_ && (nowMs - btnDownMs_) >= 40) {
+        powerHoldAnimActive_ = false;
+        if (longFired_) {
+            return ButtonEvent::NONE;
+        }
+        if (wasAnim) {
+            return ButtonEvent::POWER_OFF_CANCELLED;
+        }
+        if (held >= 40) {
             return ButtonEvent::SHORT_PRESS;
         }
     }

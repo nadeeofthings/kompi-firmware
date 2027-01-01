@@ -4,8 +4,8 @@
 
 #define KOMPI_FW_MAJOR               0U
 #define KOMPI_FW_MINOR               2U
-#define KOMPI_FW_PATCH               2U
-#define KOMPI_FW_VERSION             "0.2.2"
+#define KOMPI_FW_PATCH               3U
+#define KOMPI_FW_VERSION             "0.2.3"
 #define KOMPI_NODE_INFO_INTERVAL_MS  15000UL
 
 #if defined(KOMPI_BOARD_TRACKER_V2)
@@ -91,6 +91,9 @@
 
 // --- UI / Button / Status LED ---
 #define KOMPI_BTN_LONG_PRESS_MS          3000UL
+#define KOMPI_BTN_HOLD_ANIM_START_MS     350UL
+#define KOMPI_BTN_POWER_OFF_MS           3000UL
+#define KOMPI_WAKE_HOLD_MS               1500UL
 #define KOMPI_OLED_UPDATE_MS             500UL
 #define KOMPI_TFT_AUTO_OFF_MS            60000UL
 #define KOMPI_BATTERY_SAMPLE_MS          5000UL

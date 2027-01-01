@@ -20,8 +20,10 @@ struct PhoneConfigUpdate {
     uint64_t       epochSeedMs        = 0;
     bool           requestSnapshot    = false;
     bool           requestDiag        = false;
-    bool           requestLoraTxTest  = false;
-    bool           requestReboot      = false;
+    bool           requestLoraTxTest   = false;
+    bool           requestReboot       = false;
+    bool           requestPowerOff     = false;
+    bool           broadcastPowerOff   = false;
 };
 
 class BleGattPhone {

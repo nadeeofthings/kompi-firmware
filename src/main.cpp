@@ -1,6 +1,9 @@
 #include <Arduino.h>
+#include <NimBLEDevice.h>
 #include <cstring>
 #include <esp_mac.h>
+#include <esp_sleep.h>
+#include "driver/gpio.h"
 #include "driver/rtc_io.h"
 
 #include "ble_gatt_phone.h"
@@ -32,6 +35,7 @@ kompi::StatusLed      gStatusLed;
 
 uint32_t gLastBatteryMs   = 0;
 uint32_t gLastOledMs      = 0;
+uint32_t gLastHoldUiMs    = 0;
 uint32_t gLastOtaUiMs     = 0;
 uint8_t  gLastOtaUiPct    = 255;
 uint32_t gLastHeartbeatMs = 0;
@@ -41,7 +45,146 @@ bool     gPrevSlaveLora   = false;
 bool     gPrevMasterLora  = false;
 bool     gPrevPhoneConn   = false;
 bool     gPrevOtaActive   = false;
+bool     gPowerOffScheduled = false;
+uint32_t gPowerOffAtMs      = 0;
 String   gCliLine;
+
+void releaseDeepSleepPinHolds() {
+    gpio_deep_sleep_hold_dis();
+    rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_USER_BTN));
+
+    const int holdPins[] = {
+        PIN_LORA_FEM_PWR,
+        PIN_LORA_FEM_EN,
+        PIN_LORA_FEM_CTX,
+        PIN_VEXT_CTRL,
+        PIN_ADC_CTRL,
+        PIN_STATUS_LED,
+#if defined(PIN_TFT_BL)
+        PIN_TFT_BL,
+#endif
+#if !defined(KOMPI_VGNSS_SHARED_VEXT)
+        PIN_VGNSS_CTRL,
+#endif
+    };
+    for (int pin : holdPins) {
+        if (rtc_gpio_is_valid_gpio(static_cast<gpio_num_t>(pin))) {
+            rtc_gpio_hold_dis(static_cast<gpio_num_t>(pin));
+        }
+    }
+}
+
+void enterDeepSleepNow(bool fromMinimalWake) {
+    if (!fromMinimalWake) {
+        NimBLEDevice::deinit(true);
+        gLora.deepSleep();
+        Serial1.end();
+        pinMode(PIN_GPS_RX, INPUT);
+        pinMode(PIN_GPS_TX, OUTPUT);
+        digitalWrite(PIN_GPS_TX, LOW);
+        pinMode(PIN_GPS_RST, OUTPUT);
+        digitalWrite(PIN_GPS_RST, LOW);
+    }
+
+    gDisplay.powerDownForSleep();
+
+    pinMode(PIN_STATUS_LED, OUTPUT);
+    digitalWrite(PIN_STATUS_LED, LOW);
+
+#if defined(KOMPI_ADC_USE_PULLUP)
+    pinMode(PIN_ADC_CTRL, INPUT_PULLDOWN);
+#else
+    pinMode(PIN_ADC_CTRL, OUTPUT);
+    digitalWrite(PIN_ADC_CTRL, LOW);
+#endif
+
+    pinMode(PIN_VEXT_CTRL, OUTPUT);
+    digitalWrite(PIN_VEXT_CTRL, KOMPI_VEXT_OFF_LEVEL);
+#if !defined(KOMPI_VGNSS_SHARED_VEXT)
+    pinMode(PIN_VGNSS_CTRL, OUTPUT);
+    digitalWrite(PIN_VGNSS_CTRL, HIGH);
+#endif
+
+    // Wait until USER button is released so active-LOW ext0 wakeup won't re-fire immediately
+    pinMode(PIN_USER_BTN, INPUT_PULLUP);
+    uint32_t releaseWaitStart = millis();
+    while (digitalRead(PIN_USER_BTN) == LOW && (millis() - releaseWaitStart) < 10000UL) {
+        delay(20);
+    }
+    delay(50);
+
+    const int holdPins[] = {
+        PIN_VEXT_CTRL,
+        PIN_LORA_FEM_PWR,
+        PIN_LORA_FEM_EN,
+        PIN_LORA_FEM_CTX,
+        PIN_STATUS_LED,
+        PIN_ADC_CTRL,
+#if defined(PIN_TFT_BL)
+        PIN_TFT_BL,
+#endif
+#if !defined(KOMPI_VGNSS_SHARED_VEXT)
+        PIN_VGNSS_CTRL,
+#endif
+    };
+    for (int pin : holdPins) {
+        if (rtc_gpio_is_valid_gpio(static_cast<gpio_num_t>(pin))) {
+            rtc_gpio_hold_en(static_cast<gpio_num_t>(pin));
+        }
+    }
+    gpio_deep_sleep_hold_en();
+
+    const gpio_num_t wakePin = static_cast<gpio_num_t>(PIN_USER_BTN);
+    rtc_gpio_init(wakePin);
+    rtc_gpio_set_direction(wakePin, RTC_GPIO_MODE_INPUT_ONLY);
+    rtc_gpio_pullup_en(wakePin);
+    rtc_gpio_pulldown_dis(wakePin);
+    esp_sleep_enable_ext0_wakeup(wakePin, 0);
+
+    Serial.flush();
+    delay(20);
+    esp_deep_sleep_start();
+}
+
+void schedulePowerOff(uint32_t delayMs, const char* title, const char* subtitle) {
+    gPowerOffScheduled = true;
+    gPowerOffAtMs = millis() + delayMs;
+    gDisplay.renderShutdownNotice(title, subtitle);
+}
+
+void runWakeHoldGuard() {
+    pinMode(PIN_USER_BTN, INPUT_PULLUP);
+    if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_EXT0) {
+        return;
+    }
+
+    delay(15);
+    if (digitalRead(PIN_USER_BTN) != LOW) {
+        enterDeepSleepNow(true);
+    }
+
+    pinMode(PIN_VEXT_CTRL, OUTPUT);
+    digitalWrite(PIN_VEXT_CTRL, KOMPI_VEXT_ON_LEVEL);
+    delay(60);
+    gDisplay.initPanelOnly();
+
+    uint32_t t0 = millis();
+    while (true) {
+        if (digitalRead(PIN_USER_BTN) != LOW) {
+            enterDeepSleepNow(true);
+        }
+        uint32_t elapsed = millis() - t0;
+        if (elapsed >= KOMPI_WAKE_HOLD_MS) {
+            break;
+        }
+        uint8_t pct = static_cast<uint8_t>((elapsed * 100UL) / KOMPI_WAKE_HOLD_MS);
+        gDisplay.renderHoldProgress("POWERING ON", "Keep holding...", pct, 0, true);
+        delay(25);
+    }
+
+    gDisplay.renderHoldProgress("POWERING ON", "Starting...", 100, 0, true);
+    gDisplay.ignoreUntilButtonRelease();
+}
 
 kompi::DiagnosticsCounters collectDiagCounters(uint32_t nowMs) {
     kompi::GpsFix fix = gGps.currentFix();
@@ -156,6 +299,19 @@ void broadcastFleetLoraRegion(kompi::LoraRegion region, uint32_t nowMs) {
                   kompi::TrackerEngine::loraRegionString(region),
                   static_cast<unsigned long>(cfg.loraFreqHz),
                   ctrl.seq);
+}
+
+void broadcastFleetPowerOff(uint32_t nowMs) {
+    kompi::MeshPacket ctrl = gEngine.buildControlPacket(
+        kompi::CTRL_CMD_POWER_OFF,
+        0,
+        KOMPI_MESH_MAX_TTL,
+        nowMs);
+    gBleMesh.enqueueMeshTx(ctrl, 0);
+    gBleMesh.enqueueMeshTx(ctrl, 250);
+    gLora.transmitPacket(ctrl);
+    Serial.printf("[CTRL] Broadcast fleet power_off (seq=%u)\n", ctrl.seq);
+    schedulePowerOff(900UL, "FLEET SHUTDOWN", "Sending OFF...");
 }
 
 void triggerLoraTxSelfTest() {
@@ -295,7 +451,7 @@ void handleSerialCli(uint32_t nowMs) {
         if (gCliLine.length() == 0) continue;
 
         if (gCliLine == "help") {
-            Serial.println("Commands: diag | status | json | role master|slave | region au915|eu868|us915 | region all au915|eu868|us915 | lora auto|on|only | lora all auto|on|only | lora txtest | debug on|off | gps raw on|off | net <hex4>");
+            Serial.println("Commands: diag | status | json | role master|slave | region au915|eu868|us915 | region all au915|eu868|us915 | lora auto|on|only | lora all auto|on|only | lora txtest | poweroff | poweroff all | debug on|off | gps raw on|off | net <hex4>");
         } else if (gCliLine == "diag") {
             runHardwareDiagnostics();
         } else if (gCliLine == "status") {
@@ -357,6 +513,10 @@ void handleSerialCli(uint32_t nowMs) {
             }
         } else if (gCliLine == "lora txtest") {
             triggerLoraTxSelfTest();
+        } else if (gCliLine == "poweroff") {
+            schedulePowerOff(200UL, "POWERING OFF", "CLI shutdown");
+        } else if (gCliLine == "poweroff all") {
+            broadcastFleetPowerOff(nowMs);
         } else if (gCliLine == "debug on") {
             gVerboseDebug = true;
             Serial.println("[DBG] Verbose logging ON");
@@ -388,8 +548,8 @@ void handleSerialCli(uint32_t nowMs) {
 }  // namespace
 
 void setup() {
-    rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_LORA_FEM_PWR));
-    rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_LORA_FEM_EN));
+    releaseDeepSleepPinHolds();
+    runWakeHoldGuard();
 
     pinMode(PIN_STATUS_LED, OUTPUT);
     digitalWrite(PIN_STATUS_LED, LOW);
@@ -456,6 +616,11 @@ void loop() {
     handleSerialCli(nowMs);
     gOta.poll(nowMs);
 
+    if (gPowerOffScheduled && static_cast<int32_t>(nowMs - gPowerOffAtMs) >= 0) {
+        Serial.println("[PWR] Entering deep sleep (hold USER 1.5s to wake)...");
+        enterDeepSleepNow(false);
+    }
+
     if (gOta.shouldReboot(nowMs)) {
         Serial.println("[OTA] Rebooting into new firmware...");
         delay(50);
@@ -489,19 +654,38 @@ void loop() {
     gLastOtaUiPct = 255;
 
     gGps.poll();
-    gDisplay.tick(nowMs);
+    if (!gDisplay.isPowerOffHoldActive() && !gPowerOffScheduled) {
+        gDisplay.tick(nowMs);
+    }
 
-    kompi::ButtonEvent btn = gDisplay.pollButton(nowMs);
-    if (btn == kompi::ButtonEvent::SHORT_PRESS) {
-        gDisplay.toggleScreen(nowMs);
-        if (gVerboseDebug) Serial.printf("[UI] Button short press -> Display %s\n", gDisplay.isScreenOn() ? "ON" : "SLEEP");
-    } else if (btn == kompi::ButtonEvent::LONG_PRESS_3S) {
-        kompi::TrackerConfig cfg = gEngine.config();
-        cfg.role = (cfg.role == kompi::DeviceRole::MASTER)
-                       ? kompi::DeviceRole::SLAVE
-                       : kompi::DeviceRole::MASTER;
-        gDisplay.wakeScreen(nowMs);
-        applyConfigChange(cfg, nowMs);
+    if (!gPowerOffScheduled) {
+        kompi::ButtonEvent btn = gDisplay.pollButton(nowMs);
+        if (btn == kompi::ButtonEvent::SHORT_PRESS) {
+            gDisplay.toggleScreen(nowMs);
+            if (gVerboseDebug) Serial.printf("[UI] Button short press -> Display %s\n", gDisplay.isScreenOn() ? "ON" : "SLEEP");
+        } else if (btn == kompi::ButtonEvent::POWER_OFF_CONFIRMED) {
+            gDisplay.renderShutdownNotice("SHUTTING DOWN", "Release button");
+            Serial.println("[PWR] Long-press confirmed -> entering deep sleep (hold USER 1.5s to wake)");
+            enterDeepSleepNow(false);
+        } else if (btn == kompi::ButtonEvent::POWER_OFF_CANCELLED) {
+            gDisplay.wakeScreen(nowMs);
+            gLastOledMs = 0;  // Force immediate normal status redraw
+        } else if (gDisplay.isPowerOffHoldActive() && (nowMs - gLastHoldUiMs) >= 35UL) {
+            gLastHoldUiMs = nowMs;
+            uint32_t heldMs = gDisplay.powerOffHoldElapsedMs(nowMs);
+            uint32_t span = (KOMPI_BTN_POWER_OFF_MS > KOMPI_BTN_HOLD_ANIM_START_MS)
+                                ? (KOMPI_BTN_POWER_OFF_MS - KOMPI_BTN_HOLD_ANIM_START_MS)
+                                : 1UL;
+            uint32_t progMs = (heldMs > KOMPI_BTN_HOLD_ANIM_START_MS)
+                                  ? (heldMs - KOMPI_BTN_HOLD_ANIM_START_MS)
+                                  : 0UL;
+            uint8_t pct = static_cast<uint8_t>((progMs * 100UL) / span);
+            if (pct > 100) pct = 100;
+            uint32_t remMs = (heldMs < KOMPI_BTN_POWER_OFF_MS) ? (KOMPI_BTN_POWER_OFF_MS - heldMs) : 0UL;
+            uint8_t countdownSec = static_cast<uint8_t>((remMs + 999UL) / 1000UL);
+            if (countdownSec > 3) countdownSec = 3;
+            gDisplay.renderHoldProgress("POWERING OFF", "Release to cancel", pct, countdownSec, false);
+        }
     }
 
     kompi::PhoneConfigUpdate upd = gPhoneGatt.consumePendingUpdate();
@@ -509,7 +693,11 @@ void loop() {
         gGps.seedEpochMs(upd.epochSeedMs);
         if (gVerboseDebug) Serial.printf("[TIME] Seeded RTC from phone: %llu ms\n", upd.epochSeedMs);
     }
-    if (upd.broadcastLoraRegion) {
+    if (upd.broadcastPowerOff) {
+        broadcastFleetPowerOff(nowMs);
+    } else if (upd.requestPowerOff) {
+        schedulePowerOff(350UL, "POWERING OFF", "Remote shutdown");
+    } else if (upd.broadcastLoraRegion) {
         broadcastFleetLoraRegion(upd.broadcastRegion, nowMs);
     } else if (upd.broadcastLoraMode) {
         broadcastFleetLoraMode(upd.broadcastMode, nowMs);
@@ -566,6 +754,10 @@ void loop() {
                               static_cast<unsigned long>(gEngine.config().loraFreqHz));
             }
         }
+        if (act.powerOffApplied && !gPowerOffScheduled) {
+            Serial.println("[CTRL-RX] BLE power_off received -> sleeping after relay");
+            schedulePowerOff(500UL, "FLEET SHUTDOWN", "Powering off...");
+        }
         if (gVerboseDebug) {
             char suf[5];
             kompi::macToShortSuffix(bleItem.pkt.node_id, suf);
@@ -598,6 +790,10 @@ void loop() {
                               kompi::TrackerEngine::loraRegionString(act.newLoraRegion),
                               static_cast<unsigned long>(gEngine.config().loraFreqHz));
             }
+        }
+        if (act.powerOffApplied && !gPowerOffScheduled) {
+            Serial.println("[CTRL-RX] LoRa power_off received -> sleeping after relay");
+            schedulePowerOff(500UL, "FLEET SHUTDOWN", "Powering off...");
         }
         if (gVerboseDebug) {
             char suf[5];
@@ -709,16 +905,18 @@ void loop() {
             selfFix.valid,
             gLora.state() != kompi::LoraRadioState::IDLE);
 
-        gDisplay.render(
-            gBleMesh.deviceName(),
-            gEngine.config().role,
-            gEngine.config().netId,
-            selfFix,
-            bat.percent,
-            bat.vbatMv,
-            counts,
-            gLora.stateString(),
-            phoneConn);
+        if (!gDisplay.isPowerOffHoldActive() && !gPowerOffScheduled) {
+            gDisplay.render(
+                gBleMesh.deviceName(),
+                gEngine.config().role,
+                gEngine.config().netId,
+                selfFix,
+                bat.percent,
+                bat.vbatMv,
+                counts,
+                gLora.stateString(),
+                phoneConn);
+        }
 
         pushInfoAndDiag(nowMs, false, false);
     }

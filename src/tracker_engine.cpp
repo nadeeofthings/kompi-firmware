@@ -411,6 +411,8 @@ RxAction TrackerEngine::onRxBlePacket(const MeshPacket& pkt, int16_t rssi, uint3
             sanitizeLoraConfig(cfg_);
             action.regionApplied = true;
             action.newLoraRegion = cfg_.loraRegion;
+        } else if (cmd == CTRL_CMD_POWER_OFF) {
+            action.powerOffApplied = true;
         }
         if (pkt.ttl() > 0) {
             action.shouldRelay = true;
@@ -517,6 +519,8 @@ RxAction TrackerEngine::onRxLoraPacket(const MeshPacket& pkt, int16_t rssi, floa
                 sanitizeLoraConfig(cfg_);
                 action.regionApplied = true;
                 action.newLoraRegion = cfg_.loraRegion;
+            } else if (cmd == CTRL_CMD_POWER_OFF) {
+                action.powerOffApplied = true;
             }
             if (pkt.ttl() > 0) {
                 action.shouldRelay = true;

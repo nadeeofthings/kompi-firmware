@@ -433,6 +433,12 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
     if (doc["reboot"].is<bool>() && doc["reboot"].as<bool>()) {
         pendingUpdate_.requestReboot = true;
     }
+    if (doc["power_off"].is<bool>() && doc["power_off"].as<bool>()) {
+        pendingUpdate_.requestPowerOff = true;
+    }
+    if (doc["broadcast_power_off"].is<bool>() && doc["broadcast_power_off"].as<bool>()) {
+        pendingUpdate_.broadcastPowerOff = true;
+    }
     portEXIT_CRITICAL(&gCfgMux);
 
     JsonDocument ack;
@@ -451,6 +457,12 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
     }
     if (hasRegionBcast) {
         ack["broadcast_lora_region"] = TrackerEngine::loraRegionString(bcastRegion);
+    }
+    if (doc["power_off"].is<bool>() && doc["power_off"].as<bool>()) {
+        ack["power_off"] = true;
+    }
+    if (doc["broadcast_power_off"].is<bool>() && doc["broadcast_power_off"].as<bool>()) {
+        ack["broadcast_power_off"] = true;
     }
     std::string ackStr;
     serializeJson(ack, ackStr);

@@ -37,7 +37,7 @@ Choose **either** method:
 What [`scripts/flash_mac.sh`](scripts/flash_mac.sh) does automatically (Apple Silicon M1–M4 & Intel):
 - Verifies Python 3 (and tells you if Apple's `xcode-select --install` prompt is needed).
 - Creates an isolated `.pio-venv/` inside the repo folder and installs PlatformIO cleanly without modifying system Python.
-- Compiles firmware `v0.2.2` (`heltec_wireless_tracker_v2`).
+- Compiles firmware `v0.2.3` (`heltec_wireless_tracker_v2`).
 - Auto-detects `/dev/cu.usbmodem*`, flashes the 8 MB dual-OTA partitions + firmware, and offers to flash additional Tracker V2 boards back-to-back.
 
 <details>
@@ -70,7 +70,7 @@ Once a Tracker V2 is flashed over USB once:
 
 ## Architecture Overview
 
-Every tracker runs the **same firmware binary**. Nodes default to `SLAVE` and can be switched between `SLAVE` and `MASTER` at runtime via BLE (phone app / Web Bluetooth debugger), holding the `USER` (`GPIO0`) button for 3 seconds, or the USB Serial CLI. Role and RF settings persist across reboots in ESP32 NVS.
+Every tracker runs the **same firmware binary**. Nodes default to `SLAVE` and can be switched between `SLAVE` and `MASTER` at runtime via BLE (phone app / Web Bluetooth debugger) or the USB Serial CLI. Role and RF settings persist across reboots in ESP32 NVS.
 
 ```mermaid
 flowchart LR
@@ -100,7 +100,11 @@ flowchart LR
   - **Master Behavior:** Keeps LoRa in sleep until any known Slave goes missing from BLE for `20 s`, then enables SX1262 RX + FEM RX LNA. Returns LoRa to sleep once all active peers return over BLE (inactive peers expire after `10 min`).
 - **Onboard 0.96" Color TFT Display (`ST7735S`, `160x80`):**
   - Displays node name, role (`MASTER`/`SLAVE`), battery `%` + mV, GPS fix, satellite count, altitude, BLE/LoRa/Missing peer counts, RF state, and live BLE OTA progress.
-  - Short-press `USER` (`GPIO0`) to toggle the screen ON/OFF (auto-sleeps after `60 s` without affecting GNSS power); hold `USER` for `3 s` to toggle `SLAVE ↔ MASTER`.
+  - Short-press `USER` (`GPIO0`) to toggle the screen ON/OFF (auto-sleeps after `60 s` without affecting GNSS power); hold `USER` for `3 s` to power off (deep sleep) with a countdown progress bar; hold `USER` for `1.5 s` when OFF to power back ON.
+- **Soft Power Off & Wake Guard (`Deep Sleep`):**
+  - Holding `USER` (`GPIO0`) for `3 s` cuts `Vext` (GNSS/TFT), cold-sleeps SX1262 + FEM, and enters ESP32-S3 deep sleep (~`15–25 µA`). A countdown progress bar starts after `350 ms` (`Release to cancel`).
+  - From deep sleep, hold `USER` (`GPIO0`) for **`1.5 s`** (`POWERING ON` progress bar) to turn ON — accidental short pocket taps go right back to sleep.
+  - Also supports single-device (`power_off`) and fleet-wide (`broadcast_power_off`) remote shutdown over BLE/LoRa and Serial CLI (`poweroff` / `poweroff all`).
 - **Phone BLE GATT Server (`ESP32-S3`):**
   - Concurrent with the BLE Flood Mesh. Streams a chunked UTF-8 JSON array matching [`json-format.json`](json-format.json), single-packet device status, remote configuration/commands, under-the-hood radio diagnostics, and wireless BLE OTA updates.
 
@@ -127,7 +131,7 @@ flowchart LR
 | **Switched Power (`Vext`)** | `Vext_Ctrl` | `3` | **Active HIGH** (`GPIO3` HIGH powers both UC6580 GNSS and TFT) |
 | **Battery ADC** | `ADC_Ctrl` / `VBAT_Read` | `2` / `1` | `GPIO2` (`INPUT_PULLUP`) enables divider (`390k / 100k`, `VBAT = VADC * 4.9`) |
 | **ST7735S TFT (`FSPI`)** | `CS` / `RST` / `DC` / `SCK` / `MOSI` / `BL` | `38` / `39` / `40` / `41` / `42` / `21` | `XSTART=0, YSTART=24`, landscape `160x80`, non-inverted |
-| **Button & LED** | `USER_BTN` / `STATUS_LED` | `0` / `18` | Short-press `GPIO0`: TFT toggle; Hold `3 s`: `SLAVE ↔ MASTER` |
+| **Button & LED** | `USER_BTN` / `STATUS_LED` | `0` / `18` | Short-press `GPIO0`: TFT toggle; Hold `3 s`: Power Off; Hold `1.5 s` (OFF): Power On |
 
 ### Status LED Patterns (`GPIO18` — 3.0 s Cycle)
 
@@ -205,7 +209,7 @@ Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](js
 [
   {
     "v": 1,
-    "fw": "0.2.2",
+    "fw": "0.2.3",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
@@ -234,6 +238,8 @@ See [`docs/BLE_APP_PROTOCOL.md`](docs/BLE_APP_PROTOCOL.md) for the complete spec
 | `lora auto` / `lora on` / `lora only` | Set local LoRa mode (`AUTO`, `FORCE_ON`, or `LORA_ONLY`) |
 | `lora all auto` / `lora all on` / `lora all only` | Broadcast a fleet-wide LoRa mode change over BLE Mesh + LoRa |
 | `lora txtest` | Trigger a single blocking LoRa TX hardware test frame |
+| `poweroff` | Put this node into deep sleep (~15–25 µA; hold `USER` 1.5 s to wake) |
+| `poweroff all` | Broadcast a fleet-wide shutdown over BLE Mesh + LoRa before sleeping |
 | `debug on` / `debug off` | Toggle verbose runtime logging |
 | `gps raw on` / `gps raw off` | Echo raw NMEA sentences from `UART1` |
 | `net <hex4>` | Set 16-bit fleet network ID (e.g. `net 4B50`) and save to NVS |

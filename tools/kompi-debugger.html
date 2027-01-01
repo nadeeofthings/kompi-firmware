@@ -197,10 +197,14 @@
           <button id="btnAllAuto" disabled>Reset ALL to AUTO</button>
         </div>
         <div class="muted" style="margin-bottom: 6px;"><b>Fleet LoRa Region (Saved to NVS on ALL nodes):</b></div>
-        <div class="row">
+        <div class="row" style="margin-bottom: 10px;">
           <button id="btnAllRegAU" disabled>AU915 · 916.8 MHz</button>
           <button id="btnAllRegEU" disabled>EU868 (France) · 869.525 MHz</button>
           <button id="btnAllRegUS" disabled>US915 · 906.875 MHz</button>
+        </div>
+        <div class="muted" style="margin-bottom: 6px;"><b>Fleet Power Control:</b></div>
+        <div class="row">
+          <button class="danger" id="btnAllPowerOff" disabled>Power Off ALL Nodes</button>
         </div>
       </div>
 
@@ -248,6 +252,7 @@
         <button class="primary" id="btnApplyCfg" disabled>Apply Config</button>
         <button id="btnReadCfg" disabled>Read Config</button>
         <button class="danger" id="btnReboot" disabled>Reboot Node</button>
+        <button class="danger" id="btnPowerOff" disabled>Power Off Node</button>
       </div>
     </div>
 
@@ -442,10 +447,10 @@
       const ids = [
         "btnDisconnect", "btnRefreshInfo", "btnRefreshDiag",
         "btnAllLoraOnly", "btnAllForceLora", "btnAllAuto",
-        "btnAllRegAU", "btnAllRegEU", "btnAllRegUS",
+        "btnAllRegAU", "btnAllRegEU", "btnAllRegUS", "btnAllPowerOff",
         "btnRoleMaster", "btnRoleSlave",
         "btnLoraAuto", "btnLoraOn", "btnLoraOnly", "btnLoraTxTest",
-        "btnSnapshot", "btnSyncTime", "btnApplyCfg", "btnReadCfg", "btnReboot"
+        "btnSnapshot", "btnSyncTime", "btnApplyCfg", "btnReadCfg", "btnReboot", "btnPowerOff"
       ];
       for (const id of ids) $(id).disabled = !connected;
       if (!connected) {
@@ -1151,6 +1156,10 @@
       $("btnAllRegAU").onclick = () => writeConfig({ broadcast_lora_region: "AU915" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
       $("btnAllRegEU").onclick = () => writeConfig({ broadcast_lora_region: "EU868" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
       $("btnAllRegUS").onclick = () => writeConfig({ broadcast_lora_region: "US915" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
+      $("btnAllPowerOff").onclick = () => {
+        if (!confirm("Power off ALL trackers in this fleet into deep sleep? (Hold USER button 1.5s on each tracker to turn back ON)")) return;
+        writeConfig({ broadcast_power_off: true }).catch((e) => logEvent(e.message, true));
+      };
 
       $("selRegion").onchange = () => syncFreqInputForRegion($("selRegion").value, true);
       $("inpFreq").onchange = () => syncFreqInputForRegion($("selRegion").value, false);
@@ -1164,6 +1173,10 @@
       $("btnSnapshot").onclick = () => writeConfig({ request_snapshot: true }).catch((e) => logEvent(e.message, true));
       $("btnSyncTime").onclick = () => writeConfig({ epoch_ms: Date.now() }).catch((e) => logEvent(e.message, true));
       $("btnReboot").onclick = () => writeConfig({ reboot: true }).catch((e) => logEvent(e.message, true));
+      $("btnPowerOff").onclick = () => {
+        if (!confirm("Power off this connected tracker into deep sleep? (Hold USER button 1.5s to turn back ON)")) return;
+        writeConfig({ power_off: true }).catch((e) => logEvent(e.message, true));
+      };
 
       $("btnApplyCfg").onclick = () => {
         writeConfig({

@@ -259,7 +259,8 @@ ok "All done! Next steps:"
 echo "  - Every Tracker V2 now has the 8 MB dual-OTA partition table installed."
 echo "  - Future firmware updates can be pushed wirelessly over BLE OTA from:"
 echo "    https://nadeeofthings.github.io/kompi-firmware/"
-echo "  - Hold the USER button (GPIO0) for 3 seconds on any node to toggle SLAVE <-> MASTER."
+echo "  - Hold the USER button (GPIO0) for 3 seconds to power off; hold 1.5s to power back ON."
+echo "  - Switch SLAVE <-> MASTER roles via the Web Debugger PWA, mobile app, or Serial CLI."
 
 if [ "${OPEN_MONITOR}" -eq 1 ]; then
   MON_PORT="${PORT:-${DETECTED_PORT:-}}"
