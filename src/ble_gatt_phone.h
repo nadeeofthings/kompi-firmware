@@ -14,6 +14,8 @@ struct PhoneConfigUpdate {
     TrackerConfig  newConfig{};
     bool           broadcastLoraMode  = false;
     LoraModeConfig broadcastMode      = LoraModeConfig::AUTO;
+    bool           broadcastLoraRegion = false;
+    LoraRegion     broadcastRegion     = LoraRegion::AU915;
     bool           hasEpochSeed       = false;
     uint64_t       epochSeedMs        = 0;
     bool           requestSnapshot    = false;

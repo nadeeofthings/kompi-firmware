@@ -159,14 +159,18 @@ void LoraManager::reconfigure(uint32_t freqHz, int8_t txPowerDbm) {
     if (!changed) return;
 
     bool wasRx = wantRx_;
+    float freqMhz = static_cast<float>(freqHz_) / 1e6f;
+    int8_t sxPower = targetDbmToSxPower(txPowerDbm_);
     gRadio.standby();
-    gRadio.setFrequency(static_cast<float>(freqHz_) / 1e6f);
-    gRadio.setOutputPower(targetDbmToSxPower(txPowerDbm_));
+    gRadio.setFrequency(freqMhz);
+    gRadio.setOutputPower(sxPower);
     if (wasRx) {
         startRxInternal();
     } else {
         sleepAndPowerDownFem();
     }
+    Serial.printf("[LoRa] Reconfigured: %.3f MHz, target=%d dBm (sx=%d dBm)\n",
+                  freqMhz, txPowerDbm_, sxPower);
 }
 
 void LoraManager::startRxInternal() {

@@ -65,7 +65,7 @@
     button.warn { background: #92400e; border-color: #f59e0b; color: #fff; }
     button.danger { background: #7f1d1d; border-color: #ef4444; color: #fff; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
-    input {
+    input, select {
       background: #0f172a; color: var(--text); border: 1px solid var(--border);
       border-radius: 8px; padding: 8px 10px; font-size: 0.86rem;
     }
@@ -191,10 +191,16 @@
       <h2>Role &amp; LoRa Test Controls</h2>
       <div class="subbox">
         <div class="muted" style="margin-bottom: 6px;"><b>Fleet-Wide LoRa Test (Master broadcasts command to ALL nodes over BLE + LoRa):</b></div>
-        <div class="row">
+        <div class="row" style="margin-bottom: 10px;">
           <button class="warn" id="btnAllLoraOnly" disabled>LoRa ONLY Desk Test (ALL)</button>
           <button class="primary" id="btnAllForceLora" disabled>Force LoRa (ALL Nodes)</button>
           <button id="btnAllAuto" disabled>Reset ALL to AUTO</button>
+        </div>
+        <div class="muted" style="margin-bottom: 6px;"><b>Fleet LoRa Region (Saved to NVS on ALL nodes):</b></div>
+        <div class="row">
+          <button id="btnAllRegAU" disabled>AU915 · 916.8 MHz</button>
+          <button id="btnAllRegEU" disabled>EU868 (France) · 869.525 MHz</button>
+          <button id="btnAllRegUS" disabled>US915 · 906.875 MHz</button>
         </div>
       </div>
 
@@ -222,12 +228,20 @@
           <input id="inpInterval" type="number" min="2000" max="60000" step="500" value="5000" />
         </label>
         <label class="field">
+          LoRa Region
+          <select id="selRegion">
+            <option value="AU915">AU915 (915–928 MHz)</option>
+            <option value="EU868">EU868 (France/EU, 863–870 MHz)</option>
+            <option value="US915">US915 (902–928 MHz)</option>
+          </select>
+        </label>
+        <label class="field">
           LoRa TX Power (dBm)
           <input id="inpTxPower" type="number" min="2" max="27" value="22" />
         </label>
         <label class="field">
           LoRa Freq (Hz)
-          <input id="inpFreq" type="number" min="915000000" max="928000000" step="100000" value="916800000" />
+          <input id="inpFreq" type="number" min="863000000" max="928000000" step="25000" value="916800000" />
         </label>
       </div>
       <div class="row" style="margin-top: 10px;">
@@ -428,6 +442,7 @@
       const ids = [
         "btnDisconnect", "btnRefreshInfo", "btnRefreshDiag",
         "btnAllLoraOnly", "btnAllForceLora", "btnAllAuto",
+        "btnAllRegAU", "btnAllRegEU", "btnAllRegUS",
         "btnRoleMaster", "btnRoleSlave",
         "btnLoraAuto", "btnLoraOn", "btnLoraOnly", "btnLoraTxTest",
         "btnSnapshot", "btnSyncTime", "btnApplyCfg", "btnReadCfg", "btnReboot"
@@ -617,11 +632,45 @@
       }
     }
 
+    const REGION_META = {
+      AU915: { defaultHz: 916800000, minHz: 915000000, maxHz: 928000000, maxTx: 27 },
+      EU868: { defaultHz: 869525000, minHz: 863000000, maxHz: 870000000, maxTx: 27 },
+      US915: { defaultHz: 906875000, minHz: 902000000, maxHz: 928000000, maxTx: 27 },
+    };
+
+    function maxTxForRegionFreq(region, freqHz) {
+      if (region === "EU868") {
+        return (freqHz >= 869400000 && freqHz <= 869650000) ? 27 : 14;
+      }
+      return 27;
+    }
+
+    function syncFreqInputForRegion(region, resetFreq) {
+      const meta = REGION_META[region] || REGION_META.AU915;
+      const inpFreq = $("inpFreq");
+      const inpTx = $("inpTxPower");
+      inpFreq.min = String(meta.minHz);
+      inpFreq.max = String(meta.maxHz);
+      if (resetFreq) {
+        inpFreq.value = String(meta.defaultHz);
+      }
+      const maxTx = maxTxForRegionFreq(region, Number(inpFreq.value));
+      inpTx.max = String(maxTx);
+      if (Number(inpTx.value) > maxTx) {
+        inpTx.value = String(maxTx);
+      }
+    }
+
     function applyConfigFieldsToUi(cfg) {
       if (cfg.net_id) $("inpNetId").value = cfg.net_id;
       if (cfg.report_interval_ms) $("inpInterval").value = cfg.report_interval_ms;
-      if (cfg.lora_tx_power_dbm !== undefined) $("inpTxPower").value = cfg.lora_tx_power_dbm;
+      if (cfg.lora_region && REGION_META[cfg.lora_region]) {
+        $("selRegion").value = cfg.lora_region;
+        syncFreqInputForRegion(cfg.lora_region, false);
+      }
       if (cfg.lora_freq_hz) $("inpFreq").value = cfg.lora_freq_hz;
+      if (cfg.lora_tx_power_dbm !== undefined) $("inpTxPower").value = cfg.lora_tx_power_dbm;
+      syncFreqInputForRegion($("selRegion").value, false);
     }
 
     function applyDevInfoToUi(info) {
@@ -633,7 +682,10 @@
       $("stBat").textContent = `${info.battery ?? "--"}% (${info.vbat_mv ?? "--"} mV)`;
       const altDevStr = (info.alt !== null && info.alt !== undefined) ? ` · ${Number(info.alt).toFixed(1)} m` : "";
       $("stGps").textContent = info.gps_fix ? `FIX (${info.sats ?? 0} sats${altDevStr})` : `NO FIX (${info.sats ?? 0} sats)`;
-      $("stLora").textContent = `${info.lora_mode || "AUTO"} / ${info.lora_state || "--"}`;
+      const regTag = info.lora_region
+        ? `${info.lora_region}${info.lora_freq_hz ? " " + (Number(info.lora_freq_hz) / 1e6).toFixed(3) + "MHz" : ""} · `
+        : "";
+      $("stLora").textContent = `${regTag}${info.lora_mode || "AUTO"} / ${info.lora_state || "--"}`;
       $("stPeers").textContent = `${info.ble_peers ?? 0} / ${info.lora_peers ?? 0} / ${info.missing_peers ?? 0}`;
       $("stId").textContent = info.id || "--";
       if (info.lora_tx_ok !== undefined) {
@@ -1096,6 +1148,12 @@
       $("btnAllLoraOnly").onclick = () => writeConfig({ broadcast_lora_mode: "LORA_ONLY" }).catch((e) => logEvent(e.message, true));
       $("btnAllForceLora").onclick = () => writeConfig({ broadcast_lora_mode: "FORCE_ON" }).catch((e) => logEvent(e.message, true));
       $("btnAllAuto").onclick = () => writeConfig({ broadcast_lora_mode: "AUTO" }).catch((e) => logEvent(e.message, true));
+      $("btnAllRegAU").onclick = () => writeConfig({ broadcast_lora_region: "AU915" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
+      $("btnAllRegEU").onclick = () => writeConfig({ broadcast_lora_region: "EU868" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
+      $("btnAllRegUS").onclick = () => writeConfig({ broadcast_lora_region: "US915" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
+
+      $("selRegion").onchange = () => syncFreqInputForRegion($("selRegion").value, true);
+      $("inpFreq").onchange = () => syncFreqInputForRegion($("selRegion").value, false);
 
       $("btnRoleMaster").onclick = () => writeConfig({ role: "MASTER" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
       $("btnRoleSlave").onclick = () => writeConfig({ role: "SLAVE" }).then(readDevInfo).catch((e) => logEvent(e.message, true));
@@ -1111,9 +1169,10 @@
         writeConfig({
           net_id: $("inpNetId").value.trim().toUpperCase(),
           report_interval_ms: Number($("inpInterval").value),
+          lora_region: $("selRegion").value,
           lora_tx_power_dbm: Number($("inpTxPower").value),
           lora_freq_hz: Number($("inpFreq").value),
-        }).catch((e) => logEvent(e.message, true));
+        }).then(readDevInfo).catch((e) => logEvent(e.message, true));
       };
 
       $("btnFitMap").onclick = () => {

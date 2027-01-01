@@ -109,7 +109,7 @@ Masters serialize a JSON array of all tracked devices (including the Master itse
 | MCU | ESP32-S3R2 (16MB Flash, 2MB QSPI PSRAM) | PlatformIO `memory_type = qio_qspi`, native USB-CDC (`GPIO19/20`) |
 | SX1262 SPI | `NSS=8, SCK=9, MOSI=10, MISO=11, RST=12, BUSY=13, DIO1=14` | `DIO2` RF switch (`PA_CTX`), `DIO3` 1.8V TCXO |
 | GC1109 FEM | `VFEM_Ctrl=GPIO7`, `PA_CSD=GPIO2`, `PA_CPS=GPIO46` | 17 dB Pi-attenuator compensated SX1262 power curve; powered OFF in sleep |
-| AU915 RF | `916.8 MHz`, `BW 125 kHz`, `SF9`, `CR 4/5`, `Sync 0x34` | Default `22 dBm` (configurable up to `27 dBm`) |
+| Multi-Region RF | Default `AU915` (`916.8 MHz`), runtime `EU868` (`869.525 MHz`) / `US915` (`906.875 MHz`), `BW 125 kHz`, `SF9`, `CR 4/5`, `Sync 0x34` | Default `22 dBm` (configurable up to `27 dBm`, `14 dBm` outside EU868 869.4–869.65 MHz) |
 | NEO-6M GPS | `UART1: RX=GPIO39, TX=GPIO38`, `9600 8N1`, `VGNSS_Ctrl=GPIO34` (LOW=ON) | NMEA parsed via `TinyGPSPlus`, UTC synced to ESP32 RTC |
 | Battery ADC | `ADC_Ctrl=GPIO37` (HIGH=ON), `VBAT_Read=GPIO1` (`ADC1_CH0`) | `390k/100k` divider (`vbat_mv = adc_mv * 4.9f`) |
 | OLED & I/O | `SDA=17, SCL=18, RST=21`, `Vext_Ctrl=GPIO36` (LOW=ON), `USER_SW=GPIO0`, `LED=GPIO35` | Short press `GPIO0` toggles OLED; 3s hold toggles Master/Slave |

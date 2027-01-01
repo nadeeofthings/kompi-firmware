@@ -88,7 +88,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 [
   {
     "v": 1,
-    "fw": "0.2.1",
+    "fw": "0.2.2",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
@@ -112,7 +112,7 @@ Matches `/json-format.json` wrapped in a JSON array `[ ... ]`:
 | Field | Type | Description |
 |---|---|---|
 | `v` | integer | Schema version (`1`). |
-| `fw` | string \| null | Firmware semver string (e.g. `"0.2.1"`). Populated for the connected Master and for `v0.1.2`+ peers once their `PKT_MAGIC_NODE_INFO` (`0x14`) mesh frame arrives; `null` for pre-`0.1.2` peers or before first info frame. |
+| `fw` | string \| null | Firmware semver string (e.g. `"0.2.2"`). Populated for the connected Master and for `v0.1.2`+ peers once their `PKT_MAGIC_NODE_INFO` (`0x14`) mesh frame arrives; `null` for pre-`0.1.2` peers or before first info frame. |
 | `id` | string | 32 uppercase hex characters (`SHA-256(esp32_mac)[0..15]`). Stable per physical device across reboots and Master/Slave role changes. |
 | `lat` | number | Latitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
 | `lon` | number | Longitude in decimal degrees (6 decimal places). `0.000000` if node has never acquired a GPS fix yet. |
@@ -131,9 +131,11 @@ Plain UTF-8 JSON (not chunked; must fit in `< 400` bytes).
 ### `READ` Response (Current Persistent Settings)
 ```json
 {
+  "fw": "0.2.2",
   "role": "MASTER",
   "net_id": "4B50",
   "report_interval_ms": 5000,
+  "lora_region": "AU915",
   "lora_mode": "AUTO",
   "lora_tx_power_dbm": 22,
   "lora_freq_hz": 916800000
@@ -146,9 +148,10 @@ Plain UTF-8 JSON (not chunked; must fit in `< 400` bytes).
   "role": "MASTER",
   "net_id": "4B50",
   "report_interval_ms": 5000,
+  "lora_region": "EU868",
   "lora_mode": "AUTO",
   "lora_tx_power_dbm": 22,
-  "lora_freq_hz": 916800000,
+  "lora_freq_hz": 869525000,
   "epoch_ms": 1764240000000,
   "request_snapshot": true,
   "reboot": false
@@ -160,15 +163,30 @@ Plain UTF-8 JSON (not chunked; must fit in `< 400` bytes).
 | `role` | `"MASTER"` or `"SLAVE"` (case-insensitive) | Saves to NVS and immediately switches node role at runtime, updates BLE advertised name (`KOMPI-M-XXXX` / `KOMPI-S-XXXX`), and notifies `Device Info` + `Config` ACK. |
 | `net_id` | 4-char hex string (e.g. `"4B50"`) or integer `1..65535` | Sets fleet group ID (persisted in NVS). Only nodes with matching `net_id` communicate. |
 | `report_interval_ms` | `2000 .. 60000` | Sets telemetry broadcast and phone snapshot interval (default `5000`). |
+| `lora_region` | `"AU915"`, `"EU868"`, or `"US915"` (case-insensitive) | **Persisted in NVS.** Sets regional ISM plan and immediately retunes SX1262 LoRa radio. If `lora_freq_hz` is omitted, automatically switches frequency to the region default (`916.800` / `869.525` / `906.875 MHz`) and clamps `lora_tx_power_dbm` if needed. |
+| `broadcast_lora_region` | `"AU915"`, `"EU868"`, or `"US915"` | Applies `lora_region` locally (saved to NVS), broadcasts `CTRL_CMD_SET_LORA_REGION` over BLE Mesh + current-region LoRa so all reachable Slaves switch and save to NVS, then retunes the local radio. |
 | `lora_mode` | `"AUTO"`, `"FORCE_ON"`, or `"LORA_ONLY"` | `"AUTO"`: Master listens on LoRa only when a Slave misses BLE >20s and Slaves transmit LoRa only on BLE loss; `"FORCE_ON"`: forces LoRa active alongside BLE; `"LORA_ONLY"`: forces LoRa every 5s and mutes Slave BLE telemetry (transient, resets to `"AUTO"` on reboot). |
 | `broadcast_lora_mode` | `"AUTO"`, `"FORCE_ON"`, or `"LORA_ONLY"` | Applies `lora_mode` locally **and** broadcasts a signed mesh control packet over BLE Mesh + LoRa so all reachable Slaves switch mode together. |
-| `lora_tx_power_dbm` | `2 .. 27` | Sets GC1109 FEM output power in dBm (default `22`; `27` draws ~750 mA on TX). |
-| `lora_freq_hz` | `915000000 .. 928000000` | AU915 LoRa frequency in Hz (default `916800000`). |
+| `lora_tx_power_dbm` | `2 .. 27` (or `2 .. 14` in `EU868` outside `869.400–869.650 MHz`) | Sets FEM output power in dBm (default `22`; automatically clamped to regional sub-band limit). |
+| `lora_freq_hz` | Region-dependent Hz (`863000000 .. 928000000`) | Sets exact LoRa center frequency in Hz. If written alongside `lora_region`, validated against that region's band; if written alone outside the current band, auto-infers `EU868` or `US915` (returns `invalid lora_freq_hz` if outside all supported bands). |
 | `epoch_ms` | Unix timestamp in ms | Seeds ESP32 system RTC if GPS UTC has not locked yet. |
 | `request_snapshot` | `true` | Immediately pushes a fresh chunked JSON array on `Telemetry Stream`. |
 | `request_diag` | `true` | Immediately pushes a fresh chunked diagnostics object on `7a1f0005-...`. |
 | `lora_tx_test` | `true` | Fires a single blocking LoRa TX self-test packet and updates `lora_tx_ok`/`lora_tx_fail`. |
 | `reboot` | `true` | Sends ACK notification, then restarts ESP32 after 250 ms. |
+
+### Supported LoRa Regions & Regulatory Defaults
+
+| Region Code | Area | Allowed Band (`lora_freq_hz`) | Default Frequency | Max TX Power (`lora_tx_power_dbm`) |
+|---|---|---|---|---|
+| `"AU915"` *(default)* | Australia / LATAM | `915,000,000 .. 928,000,000` Hz | `916,800,000` Hz (`916.800 MHz`) | `27` dBm |
+| `"EU868"` | France / Europe | `863,000,000 .. 870,000,000` Hz | `869,525,000` Hz (`869.525 MHz`) | `27` dBm inside `869.400–869.650 MHz` (10% duty cycle); `14` dBm elsewhere (1% duty cycle) |
+| `"US915"` | North America | `902,000,000 .. 928,000,000` Hz | `906,875,000` Hz (`906.875 MHz`) | `27` dBm |
+
+> **Mobile App Implementation Guide (Region Selector):**
+> - **Recommended UX:** Present a region selector (`AU915`, `EU868 (Europe/France)`, `US915`) populated from `Config READ` (`lora_region`).
+> - To configure only the connected node (e.g., an already-paired tracker), write `{"lora_region": "EU868"}` — firmware automatically sets `869525000` Hz, saves to NVS, and notifies back the updated `Config` ACK + `Device Info`.
+> - To provision a whole fleet in France/Europe while Nodes are in BLE range, write `{"broadcast_lora_region": "EU868"}` to the connected Master. Nodes that were temporarily out of range will only hear LoRa after switching, so any standalone unit can also be switched directly via BLE Config (`{"lora_region": "EU868"}`).
 
 ### `NOTIFY` ACK Response (After `WRITE`)
 ```json
@@ -177,16 +195,17 @@ Plain UTF-8 JSON (not chunked; must fit in `< 400` bytes).
   "role": "MASTER",
   "net_id": "4B50",
   "report_interval_ms": 5000,
+  "lora_region": "EU868",
   "lora_mode": "AUTO",
   "lora_tx_power_dbm": 22,
-  "lora_freq_hz": 916800000
+  "lora_freq_hz": 869525000
 }
 ```
 On validation or JSON parse error:
 ```json
 {
   "ok": false,
-  "error": "invalid role"
+  "error": "invalid lora_region"
 }
 ```
 
@@ -202,13 +221,16 @@ Plain UTF-8 JSON (`READ` / `NOTIFY`), single packet:
   "id": "D41D8CD98F00B204E9800998ECF8427E",
   "name": "KOMPI-M-427E",
   "role": "MASTER",
-  "fw": "0.2.1",
+  "fw": "0.2.2",
   "board": "heltec_wireless_tracker_v2",
   "battery": 87,
   "vbat_mv": 4050,
   "gps_fix": true,
   "sats": 8,
   "alt": 42.5,
+  "lora_region": "AU915",
+  "lora_freq_hz": 916800000,
+  "lora_mode": "AUTO",
   "lora_state": "IDLE",
   "ble_peers": 6,
   "lora_peers": 1,
@@ -346,7 +368,7 @@ Write UTF-8 JSON commands (must subscribe to `NOTIFY` first):
   ```
   Device prepares `Update.begin(size, U_FLASH)` on `loop()` and notifies:
   ```json
-  {"state": "ready", "chunk_size": 480, "window": 4, "mtu": 517, "max_size": 3342336, "fw": "0.2.1", "board": "heltec_wireless_tracker_v2"}
+  {"state": "ready", "chunk_size": 480, "window": 4, "mtu": 517, "max_size": 3342336, "fw": "0.2.2", "board": "heltec_wireless_tracker_v2"}
   ```
 - **Commit after all bytes sent:**
   ```json

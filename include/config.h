@@ -4,8 +4,8 @@
 
 #define KOMPI_FW_MAJOR               0U
 #define KOMPI_FW_MINOR               2U
-#define KOMPI_FW_PATCH               1U
-#define KOMPI_FW_VERSION             "0.2.1"
+#define KOMPI_FW_PATCH               2U
+#define KOMPI_FW_VERSION             "0.2.2"
 #define KOMPI_NODE_INFO_INTERVAL_MS  15000UL
 
 #if defined(KOMPI_BOARD_TRACKER_V2)
@@ -39,8 +39,21 @@
 #define KOMPI_DEFAULT_NET_ID         0x4B50
 #define KOMPI_BLE_AD_INFO_TYPE       0x01
 
-// --- AU915 LoRa Defaults ---
-#define KOMPI_LORA_FREQ_HZ           916800000UL
+// --- LoRa Regional Defaults (AU915 default; EU868 & US915 runtime-configurable) ---
+#define KOMPI_LORA_AU915_DEFAULT_HZ     916800000UL
+#define KOMPI_LORA_AU915_MIN_HZ         915000000UL
+#define KOMPI_LORA_AU915_MAX_HZ         928000000UL
+#define KOMPI_LORA_EU868_DEFAULT_HZ     869525000UL
+#define KOMPI_LORA_EU868_MIN_HZ         863000000UL
+#define KOMPI_LORA_EU868_MAX_HZ         870000000UL
+#define KOMPI_LORA_EU868_HP_MIN_HZ      869400000UL
+#define KOMPI_LORA_EU868_HP_MAX_HZ      869650000UL
+#define KOMPI_LORA_EU868_STD_MAX_TX_DBM 14
+#define KOMPI_LORA_US915_DEFAULT_HZ     906875000UL
+#define KOMPI_LORA_US915_MIN_HZ         902000000UL
+#define KOMPI_LORA_US915_MAX_HZ         928000000UL
+
+#define KOMPI_LORA_FREQ_HZ              KOMPI_LORA_AU915_DEFAULT_HZ
 #define KOMPI_LORA_BW_KHZ            125.0f
 #define KOMPI_LORA_SF                9
 #define KOMPI_LORA_CR                5           // 4/5

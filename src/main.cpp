@@ -107,10 +107,11 @@ void applyConfigChange(const kompi::TrackerConfig& nextCfg, uint32_t nowMs) {
 
     pushInfoAndDiag(nowMs, true);
 
-    Serial.printf("[CFG] role=%s net=%04X interval=%lu lora_mode=%s tx=%d dBm freq=%lu Hz\n",
+    Serial.printf("[CFG] role=%s net=%04X interval=%lu region=%s lora_mode=%s tx=%d dBm freq=%lu Hz\n",
                   (nextCfg.role == kompi::DeviceRole::MASTER) ? "MASTER" : "SLAVE",
                   nextCfg.netId,
                   static_cast<unsigned long>(nextCfg.reportIntervalMs),
+                  kompi::TrackerEngine::loraRegionString(nextCfg.loraRegion),
                   kompi::TrackerEngine::loraModeString(nextCfg.loraMode),
                   nextCfg.loraTxPowerDbm,
                   static_cast<unsigned long>(nextCfg.loraFreqHz));
@@ -132,6 +133,29 @@ void broadcastFleetLoraMode(kompi::LoraModeConfig mode, uint32_t nowMs) {
     gLora.transmitPacket(ctrl);
     Serial.printf("[CTRL] Broadcast fleet lora_mode=%s (seq=%u)\n",
                   kompi::TrackerEngine::loraModeString(mode), ctrl.seq);
+}
+
+void broadcastFleetLoraRegion(kompi::LoraRegion region, uint32_t nowMs) {
+    kompi::MeshPacket ctrl = gEngine.buildControlPacket(
+        kompi::CTRL_CMD_SET_LORA_REGION,
+        static_cast<uint8_t>(region),
+        KOMPI_MESH_MAX_TTL,
+        nowMs);
+    // Send over BLE Mesh and current-region LoRa BEFORE retuning local radio
+    gBleMesh.enqueueMeshTx(ctrl, 0);
+    gBleMesh.enqueueMeshTx(ctrl, 250);
+    gLora.transmitPacket(ctrl);
+
+    kompi::TrackerConfig cfg = gEngine.config();
+    cfg.loraRegion = region;
+    cfg.loraFreqHz = kompi::TrackerEngine::defaultFreqForRegion(region);
+    kompi::TrackerEngine::sanitizeLoraConfig(cfg);
+    applyConfigChange(cfg, nowMs);
+
+    Serial.printf("[CTRL] Broadcast fleet lora_region=%s freq=%lu Hz (seq=%u)\n",
+                  kompi::TrackerEngine::loraRegionString(region),
+                  static_cast<unsigned long>(cfg.loraFreqHz),
+                  ctrl.seq);
 }
 
 void triggerLoraTxSelfTest() {
@@ -242,9 +266,12 @@ void runHardwareDiagnostics() {
 #else
     const char* femName = "GC1109";
 #endif
-    Serial.printf("[LORA]  SX1262+%s init=%s txOk=%lu txFail=%lu lastTxRc=%d rxOk=%lu rxCrc=%lu rxBad=%lu dio1=%lu\n",
+    Serial.printf("[LORA]  SX1262+%s init=%s region=%s freq=%.3fMHz tx=%ddBm txOk=%lu txFail=%lu lastTxRc=%d rxOk=%lu rxCrc=%lu rxBad=%lu dio1=%lu\n",
                   femName,
                   loraSt.initialized ? "OK" : "FAIL",
+                  kompi::TrackerEngine::loraRegionString(gEngine.config().loraRegion),
+                  static_cast<double>(gEngine.config().loraFreqHz) / 1e6,
+                  static_cast<int>(gEngine.config().loraTxPowerDbm),
                   static_cast<unsigned long>(loraSt.txOk),
                   static_cast<unsigned long>(loraSt.txFail),
                   static_cast<int>(loraSt.lastTxRc),
@@ -268,7 +295,7 @@ void handleSerialCli(uint32_t nowMs) {
         if (gCliLine.length() == 0) continue;
 
         if (gCliLine == "help") {
-            Serial.println("Commands: diag | status | json | role master|slave | lora auto|on|only | lora all auto|on|only | lora txtest | debug on|off | gps raw on|off | net <hex4>");
+            Serial.println("Commands: diag | status | json | role master|slave | region au915|eu868|us915 | region all au915|eu868|us915 | lora auto|on|only | lora all auto|on|only | lora txtest | debug on|off | gps raw on|off | net <hex4>");
         } else if (gCliLine == "diag") {
             runHardwareDiagnostics();
         } else if (gCliLine == "status") {
@@ -306,6 +333,28 @@ void handleSerialCli(uint32_t nowMs) {
             broadcastFleetLoraMode(kompi::LoraModeConfig::FORCE_ON, nowMs);
         } else if (gCliLine == "lora all only") {
             broadcastFleetLoraMode(kompi::LoraModeConfig::LORA_ONLY, nowMs);
+        } else if (gCliLine.startsWith("region all ")) {
+            String regStr = gCliLine.substring(11);
+            regStr.trim();
+            kompi::LoraRegion reg = kompi::LoraRegion::AU915;
+            if (kompi::TrackerEngine::parseLoraRegionString(regStr.c_str(), reg)) {
+                broadcastFleetLoraRegion(reg, nowMs);
+            } else {
+                Serial.println("Invalid region (use au915 | eu868 | us915)");
+            }
+        } else if (gCliLine.startsWith("region ")) {
+            String regStr = gCliLine.substring(7);
+            regStr.trim();
+            kompi::LoraRegion reg = kompi::LoraRegion::AU915;
+            if (kompi::TrackerEngine::parseLoraRegionString(regStr.c_str(), reg)) {
+                kompi::TrackerConfig cfg = gEngine.config();
+                cfg.loraRegion = reg;
+                cfg.loraFreqHz = kompi::TrackerEngine::defaultFreqForRegion(reg);
+                kompi::TrackerEngine::sanitizeLoraConfig(cfg);
+                applyConfigChange(cfg, nowMs);
+            } else {
+                Serial.println("Invalid region (use au915 | eu868 | us915)");
+            }
         } else if (gCliLine == "lora txtest") {
             triggerLoraTxSelfTest();
         } else if (gCliLine == "debug on") {
@@ -380,11 +429,13 @@ void setup() {
 
     pushInfoAndDiag(nowMs, false);
 
-    Serial.printf("[BOOT] ID=%s Name=%s Role=%s Net=%04X\n",
+    Serial.printf("[BOOT] ID=%s Name=%s Role=%s Net=%04X Region=%s Freq=%.3fMHz\n",
                   gEngine.selfIdHex(),
                   gBleMesh.deviceName(),
                   (cfg.role == kompi::DeviceRole::MASTER) ? "MASTER" : "SLAVE",
-                  cfg.netId);
+                  cfg.netId,
+                  kompi::TrackerEngine::loraRegionString(cfg.loraRegion),
+                  static_cast<double>(cfg.loraFreqHz) / 1e6);
     Serial.printf("[BOOT] Flash=%uMB PSRAM=%uKB Display=%s VBAT=%umV(%u%%) LoRa=%s\n",
                   ESP.getFlashChipSize() / (1024U * 1024U),
                   ESP.getPsramSize() / 1024U,
@@ -458,7 +509,9 @@ void loop() {
         gGps.seedEpochMs(upd.epochSeedMs);
         if (gVerboseDebug) Serial.printf("[TIME] Seeded RTC from phone: %llu ms\n", upd.epochSeedMs);
     }
-    if (upd.broadcastLoraMode) {
+    if (upd.broadcastLoraRegion) {
+        broadcastFleetLoraRegion(upd.broadcastRegion, nowMs);
+    } else if (upd.broadcastLoraMode) {
         broadcastFleetLoraMode(upd.broadcastMode, nowMs);
     } else if (upd.hasUpdate) {
         applyConfigChange(upd.newConfig, nowMs);
@@ -501,10 +554,17 @@ void loop() {
     kompi::BleRxItem bleItem;
     while (gBleMesh.popRxPacket(gEngine.config().netId, bleItem)) {
         kompi::RxAction act = gEngine.onRxBlePacket(bleItem.pkt, bleItem.rssi, nowMs);
-        if (act.controlApplied) {
+        if (act.controlApplied || act.regionApplied) {
             applyConfigChange(gEngine.config(), nowMs);
-            Serial.printf("[CTRL-RX] BLE control applied lora_mode=%s\n",
-                          kompi::TrackerEngine::loraModeString(act.newLoraMode));
+            if (act.controlApplied) {
+                Serial.printf("[CTRL-RX] BLE control applied lora_mode=%s\n",
+                              kompi::TrackerEngine::loraModeString(act.newLoraMode));
+            }
+            if (act.regionApplied) {
+                Serial.printf("[CTRL-RX] BLE control applied lora_region=%s freq=%lu Hz\n",
+                              kompi::TrackerEngine::loraRegionString(act.newLoraRegion),
+                              static_cast<unsigned long>(gEngine.config().loraFreqHz));
+            }
         }
         if (gVerboseDebug) {
             char suf[5];
@@ -527,10 +587,17 @@ void loop() {
     float loraSnr = 0.0f;
     if (gLora.poll(gEngine.config().netId, loraPkt, loraRssi, loraSnr)) {
         kompi::RxAction act = gEngine.onRxLoraPacket(loraPkt, loraRssi, loraSnr, nowMs);
-        if (act.controlApplied) {
+        if (act.controlApplied || act.regionApplied) {
             applyConfigChange(gEngine.config(), nowMs);
-            Serial.printf("[CTRL-RX] LoRa control applied lora_mode=%s\n",
-                          kompi::TrackerEngine::loraModeString(act.newLoraMode));
+            if (act.controlApplied) {
+                Serial.printf("[CTRL-RX] LoRa control applied lora_mode=%s\n",
+                              kompi::TrackerEngine::loraModeString(act.newLoraMode));
+            }
+            if (act.regionApplied) {
+                Serial.printf("[CTRL-RX] LoRa control applied lora_region=%s freq=%lu Hz\n",
+                              kompi::TrackerEngine::loraRegionString(act.newLoraRegion),
+                              static_cast<unsigned long>(gEngine.config().loraFreqHz));
+            }
         }
         if (gVerboseDebug) {
             char suf[5];

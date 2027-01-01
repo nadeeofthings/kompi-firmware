@@ -673,6 +673,87 @@ void testNodeInfoFwPropagation() {
     std::printf("[PASS] testNodeInfoFwPropagation\n");
 }
 
+void testLoraRegionConfigAndBroadcast() {
+    kompi::LoraRegion reg = kompi::LoraRegion::AU915;
+    assert(kompi::TrackerEngine::parseLoraRegionString("au915", reg) && reg == kompi::LoraRegion::AU915);
+    assert(kompi::TrackerEngine::parseLoraRegionString("EU868", reg) && reg == kompi::LoraRegion::EU868);
+    assert(kompi::TrackerEngine::parseLoraRegionString("Us915", reg) && reg == kompi::LoraRegion::US915);
+    assert(!kompi::TrackerEngine::parseLoraRegionString("CN470", reg));
+    assert(!kompi::TrackerEngine::parseLoraRegionString("", reg));
+
+    assert(kompi::TrackerEngine::defaultFreqForRegion(kompi::LoraRegion::AU915) == 916800000UL);
+    assert(kompi::TrackerEngine::defaultFreqForRegion(kompi::LoraRegion::EU868) == 869525000UL);
+    assert(kompi::TrackerEngine::defaultFreqForRegion(kompi::LoraRegion::US915) == 906875000UL);
+
+    assert(kompi::TrackerEngine::isFreqValidForRegion(kompi::LoraRegion::AU915, 915000000UL));
+    assert(!kompi::TrackerEngine::isFreqValidForRegion(kompi::LoraRegion::AU915, 910000000UL));
+    assert(kompi::TrackerEngine::isFreqValidForRegion(kompi::LoraRegion::EU868, 869525000UL));
+    assert(!kompi::TrackerEngine::isFreqValidForRegion(kompi::LoraRegion::EU868, 916800000UL));
+    assert(kompi::TrackerEngine::isFreqValidForRegion(kompi::LoraRegion::US915, 902000000UL));
+    assert(!kompi::TrackerEngine::isFreqValidForRegion(kompi::LoraRegion::US915, 869525000UL));
+
+    // Sub-band regulatory TX limits
+    assert(kompi::TrackerEngine::maxTxPowerForRegion(kompi::LoraRegion::AU915, 916800000UL) == 27);
+    assert(kompi::TrackerEngine::maxTxPowerForRegion(kompi::LoraRegion::US915, 906875000UL) == 27);
+    assert(kompi::TrackerEngine::maxTxPowerForRegion(kompi::LoraRegion::EU868, 869525000UL) == 27);
+    assert(kompi::TrackerEngine::maxTxPowerForRegion(kompi::LoraRegion::EU868, 868100000UL) == 14);
+
+    // Sanitization: invalid frequency resets to region default, TX power clamps cleanly
+    kompi::TrackerConfig cfg{};
+    cfg.loraRegion = kompi::LoraRegion::EU868;
+    cfg.loraFreqHz = 916800000UL;
+    cfg.loraTxPowerDbm = 22;
+    kompi::TrackerEngine::sanitizeLoraConfig(cfg);
+    assert(cfg.loraFreqHz == 869525000UL);
+    assert(cfg.loraTxPowerDbm == 22);
+
+    cfg.loraFreqHz = 868100000UL;
+    cfg.loraTxPowerDbm = 22;
+    kompi::TrackerEngine::sanitizeLoraConfig(cfg);
+    assert(cfg.loraFreqHz == 868100000UL);
+    assert(cfg.loraTxPowerDbm == 14);
+
+    // Fleet region broadcast over BLE Mesh -> Slave updates region + default freq and relays
+    const uint8_t mMac[6] = {0xAA, 0x01, 0x02, 0x03, 0x04, 0x05};
+    const uint8_t sMac[6] = {0xBB, 0x01, 0x02, 0x03, 0x04, 0x06};
+    kompi::TrackerConfig mCfg{}, sCfg{};
+    mCfg.role = kompi::DeviceRole::MASTER;
+    sCfg.role = kompi::DeviceRole::SLAVE;
+
+    kompi::TrackerEngine master, slave;
+    master.init(mMac, mCfg, 0);
+    slave.init(sMac, sCfg, 0);
+
+    kompi::MeshPacket ctrl = master.buildControlPacket(
+        kompi::CTRL_CMD_SET_LORA_REGION,
+        static_cast<uint8_t>(kompi::LoraRegion::EU868),
+        KOMPI_MESH_MAX_TTL,
+        1000);
+    uint8_t wire[kompi::MESH_PACKET_SIZE];
+    kompi::encodePacket(ctrl, wire);
+    kompi::MeshPacket decoded{};
+    assert(kompi::decodeAndValidatePacket(wire, sizeof(wire), mCfg.netId, decoded));
+
+    auto act = slave.onRxBlePacket(decoded, -48, 1100);
+    assert(act.regionApplied);
+    assert(act.newLoraRegion == kompi::LoraRegion::EU868);
+    assert(act.shouldRelay);
+    assert(slave.config().loraRegion == kompi::LoraRegion::EU868);
+    assert(slave.config().loraFreqHz == 869525000UL);
+
+    kompi::DiagnosticsCounters dc{};
+    std::string devInfo, diagJson;
+    slave.serializeDeviceInfoJson(KOMPI_FW_VERSION, "KOMPI-S-0406", dc, devInfo);
+    assert(devInfo.find("\"lora_region\":\"EU868\"") != std::string::npos);
+    assert(devInfo.find("\"lora_freq_hz\":869525000") != std::string::npos);
+
+    slave.serializeDiagnosticsJson(1200, dc, diagJson);
+    assert(diagJson.find("\"lora_region\":\"EU868\"") != std::string::npos);
+    assert(diagJson.find("\"lora_freq_hz\":869525000") != std::string::npos);
+
+    std::printf("[PASS] testLoraRegionConfigAndBroadcast\n");
+}
+
 }  // namespace
 
 int main() {
@@ -685,6 +766,7 @@ int main() {
     testOtaProtocolAndFwVersionJson();
     testStatusLedPatternsAndHysteresis();
     testNodeInfoFwPropagation();
+    testLoraRegionConfigAndBroadcast();
     std::printf("ALL KOMPI CORE TESTS PASSED!\n");
     return 0;
 }

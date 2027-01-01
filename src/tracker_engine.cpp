@@ -1,5 +1,6 @@
 #include "tracker_engine.h"
 
+#include <cctype>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
@@ -116,6 +117,95 @@ const char* TrackerEngine::loraModeString(LoraModeConfig mode) {
     }
 }
 
+const char* TrackerEngine::loraRegionString(LoraRegion region) {
+    switch (region) {
+        case LoraRegion::EU868: return "EU868";
+        case LoraRegion::US915: return "US915";
+        case LoraRegion::AU915:
+        default:                return "AU915";
+    }
+}
+
+bool TrackerEngine::parseLoraRegionString(const char* s, LoraRegion& outRegion) {
+    if (!s || s[0] == '\0') return false;
+    char upper[16];
+    size_t i = 0;
+    for (; s[i] != '\0' && i + 1 < sizeof(upper); ++i) {
+        upper[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[i])));
+    }
+    upper[i] = '\0';
+    if (s[i] != '\0') return false;
+
+    if (std::strcmp(upper, "AU915") == 0) {
+        outRegion = LoraRegion::AU915;
+        return true;
+    }
+    if (std::strcmp(upper, "EU868") == 0) {
+        outRegion = LoraRegion::EU868;
+        return true;
+    }
+    if (std::strcmp(upper, "US915") == 0) {
+        outRegion = LoraRegion::US915;
+        return true;
+    }
+    return false;
+}
+
+uint32_t TrackerEngine::defaultFreqForRegion(LoraRegion region) {
+    switch (region) {
+        case LoraRegion::EU868: return KOMPI_LORA_EU868_DEFAULT_HZ;
+        case LoraRegion::US915: return KOMPI_LORA_US915_DEFAULT_HZ;
+        case LoraRegion::AU915:
+        default:                return KOMPI_LORA_AU915_DEFAULT_HZ;
+    }
+}
+
+void TrackerEngine::freqBoundsForRegion(LoraRegion region, uint32_t& outMinHz, uint32_t& outMaxHz) {
+    switch (region) {
+        case LoraRegion::EU868:
+            outMinHz = KOMPI_LORA_EU868_MIN_HZ;
+            outMaxHz = KOMPI_LORA_EU868_MAX_HZ;
+            break;
+        case LoraRegion::US915:
+            outMinHz = KOMPI_LORA_US915_MIN_HZ;
+            outMaxHz = KOMPI_LORA_US915_MAX_HZ;
+            break;
+        case LoraRegion::AU915:
+        default:
+            outMinHz = KOMPI_LORA_AU915_MIN_HZ;
+            outMaxHz = KOMPI_LORA_AU915_MAX_HZ;
+            break;
+    }
+}
+
+bool TrackerEngine::isFreqValidForRegion(LoraRegion region, uint32_t freqHz) {
+    uint32_t minHz = 0, maxHz = 0;
+    freqBoundsForRegion(region, minHz, maxHz);
+    return (freqHz >= minHz) && (freqHz <= maxHz);
+}
+
+int8_t TrackerEngine::maxTxPowerForRegion(LoraRegion region, uint32_t freqHz) {
+    if (region == LoraRegion::EU868) {
+        if (freqHz >= KOMPI_LORA_EU868_HP_MIN_HZ && freqHz <= KOMPI_LORA_EU868_HP_MAX_HZ) {
+            return KOMPI_LORA_MAX_TX_DBM;
+        }
+        return KOMPI_LORA_EU868_STD_MAX_TX_DBM;
+    }
+    return KOMPI_LORA_MAX_TX_DBM;
+}
+
+void TrackerEngine::sanitizeLoraConfig(TrackerConfig& cfg) {
+    if (static_cast<uint8_t>(cfg.loraRegion) > static_cast<uint8_t>(LoraRegion::US915)) {
+        cfg.loraRegion = LoraRegion::AU915;
+    }
+    if (!isFreqValidForRegion(cfg.loraRegion, cfg.loraFreqHz)) {
+        cfg.loraFreqHz = defaultFreqForRegion(cfg.loraRegion);
+    }
+    int8_t maxTx = maxTxPowerForRegion(cfg.loraRegion, cfg.loraFreqHz);
+    if (cfg.loraTxPowerDbm < KOMPI_LORA_MIN_TX_DBM) cfg.loraTxPowerDbm = KOMPI_LORA_MIN_TX_DBM;
+    if (cfg.loraTxPowerDbm > maxTx) cfg.loraTxPowerDbm = maxTx;
+}
+
 void SeenCache::clear() {
     for (size_t i = 0; i < KOMPI_SEEN_CACHE_SIZE; ++i) {
         entries_[i] = Entry{};
@@ -157,6 +247,7 @@ void TrackerEngine::init(const uint8_t selfMac[6], const TrackerConfig& cfg, uin
     macToDeviceIdHex(selfMac_, selfIdHex_);
     macToShortSuffix(selfMac_, selfShortSuffix_);
     cfg_ = cfg;
+    sanitizeLoraConfig(cfg_);
 
     seenCache_.clear();
     for (size_t i = 0; i < KOMPI_MAX_FLEET_NODES; ++i) {
@@ -182,6 +273,7 @@ void TrackerEngine::setConfig(const TrackerConfig& cfg, uint32_t nowMs) {
     bool roleChanged = (cfg.role != cfg_.role);
     bool modeChanged = (cfg.loraMode != cfg_.loraMode);
     cfg_ = cfg;
+    sanitizeLoraConfig(cfg_);
     if (netChanged) {
         seenCache_.clear();
         for (size_t i = 0; i < KOMPI_MAX_FLEET_NODES; ++i) {
@@ -313,6 +405,12 @@ RxAction TrackerEngine::onRxBlePacket(const MeshPacket& pkt, int16_t rssi, uint3
             }
             action.controlApplied = true;
             action.newLoraMode = cfg_.loraMode;
+        } else if (cmd == CTRL_CMD_SET_LORA_REGION && arg <= static_cast<uint8_t>(LoraRegion::US915)) {
+            cfg_.loraRegion = static_cast<LoraRegion>(arg);
+            cfg_.loraFreqHz = defaultFreqForRegion(cfg_.loraRegion);
+            sanitizeLoraConfig(cfg_);
+            action.regionApplied = true;
+            action.newLoraRegion = cfg_.loraRegion;
         }
         if (pkt.ttl() > 0) {
             action.shouldRelay = true;
@@ -413,6 +511,12 @@ RxAction TrackerEngine::onRxLoraPacket(const MeshPacket& pkt, int16_t rssi, floa
                 }
                 action.controlApplied = true;
                 action.newLoraMode = cfg_.loraMode;
+            } else if (cmd == CTRL_CMD_SET_LORA_REGION && arg <= static_cast<uint8_t>(LoraRegion::US915)) {
+                cfg_.loraRegion = static_cast<LoraRegion>(arg);
+                cfg_.loraFreqHz = defaultFreqForRegion(cfg_.loraRegion);
+                sanitizeLoraConfig(cfg_);
+                action.regionApplied = true;
+                action.newLoraRegion = cfg_.loraRegion;
             }
             if (pkt.ttl() > 0) {
                 action.shouldRelay = true;
@@ -647,12 +751,13 @@ void TrackerEngine::serializeDeviceInfoJson(
         std::snprintf(altJson, sizeof(altJson), "\"alt\":null");
     }
 
-    char buf[672];
+    char buf[736];
     int n = std::snprintf(
         buf,
         sizeof(buf),
         "{\"v\":1,\"id\":\"%s\",\"name\":\"%s\",\"role\":\"%s\",\"fw\":\"%s\",\"board\":\"%s\",\"mtu\":%u,"
         "\"battery\":%u,\"vbat_mv\":%u,\"gps_fix\":%s,\"sats\":%u,%s,\"gps_bytes\":%lu,"
+        "\"lora_region\":\"%s\",\"lora_freq_hz\":%lu,"
         "\"lora_mode\":\"%s\",\"lora_state\":\"%s\",\"lora_tx_ok\":%lu,\"lora_tx_fail\":%lu,"
         "\"lora_rx_ok\":%lu,\"lora_rx_crc\":%lu,\"lora_rssi\":%d,\"lora_snr\":%.1f,"
         "\"ble_tx\":%lu,\"ble_rx\":%lu,\"ble_peers\":%u,\"lora_peers\":%u,\"missing_peers\":%u}",
@@ -668,6 +773,8 @@ void TrackerEngine::serializeDeviceInfoJson(
         static_cast<unsigned>(c.gps.sats),
         altJson,
         static_cast<unsigned long>(c.gpsBytes),
+        loraRegionString(cfg_.loraRegion),
+        static_cast<unsigned long>(cfg_.loraFreqHz),
         loraModeString(cfg_.loraMode),
         c.loraStateStr ? c.loraStateStr : "IDLE",
         static_cast<unsigned long>(c.loraTxOk),
@@ -697,11 +804,12 @@ void TrackerEngine::serializeDiagnosticsJson(
         std::snprintf(selfAltJson, sizeof(selfAltJson), "\"alt\":null");
     }
 
-    char head[608];
+    char head[672];
     int hn = std::snprintf(
         head,
         sizeof(head),
-        "{\"v\":1,\"fw\":\"%s\",\"uptime_s\":%lu,\"heap_kb\":%lu,\"role\":\"%s\",\"lora_mode\":\"%s\","
+        "{\"v\":1,\"fw\":\"%s\",\"uptime_s\":%lu,\"heap_kb\":%lu,\"role\":\"%s\","
+        "\"lora_region\":\"%s\",\"lora_freq_hz\":%lu,\"lora_mode\":\"%s\","
         "\"lora_state\":\"%s\",\"gps\":{\"bytes\":%lu,\"fix\":%s,\"sats\":%u,%s,\"crc_err\":%lu},"
         "\"ble\":{\"adv\":%lu,\"tx\":%lu,\"rx\":%lu,\"bad\":%lu},"
         "\"lora\":{\"tx_ok\":%lu,\"tx_fail\":%lu,\"last_tx_rc\":%d,\"rx_ok\":%lu,"
@@ -710,6 +818,8 @@ void TrackerEngine::serializeDiagnosticsJson(
         static_cast<unsigned long>(c.uptimeS),
         static_cast<unsigned long>(c.freeHeapKb),
         (cfg_.role == DeviceRole::MASTER) ? "MASTER" : "SLAVE",
+        loraRegionString(cfg_.loraRegion),
+        static_cast<unsigned long>(cfg_.loraFreqHz),
         loraModeString(cfg_.loraMode),
         c.loraStateStr ? c.loraStateStr : "IDLE",
         static_cast<unsigned long>(c.gpsBytes),

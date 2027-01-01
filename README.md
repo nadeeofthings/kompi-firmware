@@ -2,7 +2,7 @@
 
 Unified ESP32-S3 firmware for the **Heltec Wireless Tracker V2** (`ESP32-S3FN8`, `8 MB` Flash, `SX1262` + `KCT8103L` FEM, `UC6580` L1+L5 GNSS, `0.96"` 160x80 color TFT).
 
-Kompi builds a **multi-hop BLE Flood Mesh** with **multiple Masters**, streams live fleet telemetry to a mobile app or browser over **BLE GATT**, and automatically falls back to **AU915 LoRa** (with full PA/LNA control) whenever a tracker leaves BLE range.
+Kompi builds a **multi-hop BLE Flood Mesh** with **multiple Masters**, streams live fleet telemetry to a mobile app or browser over **BLE GATT**, and automatically falls back to **Multi-Region LoRa** (`AU915` default, `EU868` for France/Europe, `US915` — runtime configurable with full PA/LNA control) whenever a tracker leaves BLE range.
 
 > [!NOTE]
 > The repository permanently switched from Heltec WiFi LoRa 32 V4.3 (`v0.1.x`) to **Heltec Wireless Tracker V2** starting in **`v0.2.0`**. The legacy `[env:heltec_wifi_lora_32_v4]` target remains in [`platformio.ini`](platformio.ini) only as a frozen historical reference.
@@ -37,7 +37,7 @@ Choose **either** method:
 What [`scripts/flash_mac.sh`](scripts/flash_mac.sh) does automatically (Apple Silicon M1–M4 & Intel):
 - Verifies Python 3 (and tells you if Apple's `xcode-select --install` prompt is needed).
 - Creates an isolated `.pio-venv/` inside the repo folder and installs PlatformIO cleanly without modifying system Python.
-- Compiles firmware `v0.2.1` (`heltec_wireless_tracker_v2`).
+- Compiles firmware `v0.2.2` (`heltec_wireless_tracker_v2`).
 - Auto-detects `/dev/cu.usbmodem*`, flashes the 8 MB dual-OTA partitions + firmware, and offers to flash additional Tracker V2 boards back-to-back.
 
 <details>
@@ -81,7 +81,7 @@ flowchart LR
 
     S -- "BLE Flood Mesh (2.4 GHz, TTL=4)\n5s telemetry" --> M1
     S -- "BLE Flood Mesh" --> M2
-    S -. "AU915 LoRa Fallback (916.8 MHz)\nTX after 20s BLE loss" .-> M1
+    S -. "Multi-Region LoRa Fallback\n(AU915 916.8 / EU868 869.525 MHz)" .-> M1
     M1 <-- "BLE Mesh Sync (TTL=3)\nRelays LoRa-heard Slaves" --> M2
     M1 == "BLE GATT JSON Array + Diagnostics\n(7a1f0002 / 7a1f0005)" ==> P
 ```
@@ -94,8 +94,8 @@ flowchart LR
 - **Multi-Master Synchronization & Failover:**
   - Any node configured as `MASTER` relays packets received over LoRa back onto the BLE Flood Mesh (`TTL = 3`), keeping all Masters synchronized.
   - A phone connected to *any* Master receives the full fleet position array.
-- **Automatic AU915 LoRa Fallback & Recovery:**
-  - **Radio Parameters:** `916.8 MHz` (AU915), `SF9`, `BW 125 kHz`, `CR 4/5`, Sync Word `0x34`, default `22 dBm` (configurable `2..27 dBm`, `KCT8103L` FEM up to ~28 dBm).
+- **Automatic Multi-Region LoRa Fallback & Recovery (`AU915`, `EU868`, `US915`):**
+  - **Radio Parameters:** Default `AU915` (`916.8 MHz`, max `27 dBm`), configurable at runtime via BLE or Serial to **`EU868`** for France/Europe (`869.525 MHz` — 10% duty cycle sub-band up to `27 dBm`, auto-clamped to `14 dBm` outside `869.400–869.650 MHz`) or **`US915`** (`906.875 MHz`, max `27 dBm`). Modulation: `SF9`, `BW 125 kHz`, `CR 4/5`, Sync Word `0x34`, default `22 dBm`.
   - **Slave Behavior:** Listens for Master BLE beacons. If no Master is heard over BLE for `20 s`, it wakes the SX1262 + FEM TX PA (`8 s` interval + jitter) and automatically puts LoRa back to sleep when BLE returns.
   - **Master Behavior:** Keeps LoRa in sleep until any known Slave goes missing from BLE for `20 s`, then enables SX1262 RX + FEM RX LNA. Returns LoRa to sleep once all active peers return over BLE (inactive peers expire after `10 min`).
 - **Onboard 0.96" Color TFT Display (`ST7735S`, `160x80`):**
@@ -205,7 +205,7 @@ Each object in the `Telemetry Stream` JSON array follows [`json-format.json`](js
 [
   {
     "v": 1,
-    "fw": "0.2.1",
+    "fw": "0.2.2",
     "id": "D41D8CD98F00B204E9800998ECF8427E",
     "lat": 43.123456,
     "lon": 0.123456,
@@ -229,6 +229,8 @@ See [`docs/BLE_APP_PROTOCOL.md`](docs/BLE_APP_PROTOCOL.md) for the complete spec
 | `status` | Print local `Device Info` JSON snapshot |
 | `json` | Print current fleet JSON telemetry array |
 | `role master` / `role slave` | Set node role and save to NVS |
+| `region au915\|eu868\|us915` | Set local LoRa region (`AU915`, `EU868` `869.525 MHz` for France/EU, `US915`) and save to NVS |
+| `region all au915\|eu868\|us915` | Broadcast a fleet-wide LoRa region switch over BLE Mesh + LoRa (saved to NVS) |
 | `lora auto` / `lora on` / `lora only` | Set local LoRa mode (`AUTO`, `FORCE_ON`, or `LORA_ONLY`) |
 | `lora all auto` / `lora all on` / `lora all only` | Broadcast a fleet-wide LoRa mode change over BLE Mesh + LoRa |
 | `lora txtest` | Trigger a single blocking LoRa TX hardware test frame |

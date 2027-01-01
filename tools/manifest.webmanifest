@@ -1,7 +1,7 @@
 {
   "name": "Kompi BLE + LoRa Debugger",
   "short_name": "Kompi",
-  "description": "Kompi BLE Flood Mesh & AU915 LoRa GPS tracker debugger and live fleet map",
+  "description": "Kompi BLE Flood Mesh & Multi-Region LoRa (AU915/EU868/US915) GPS tracker debugger and live fleet map",
   "start_url": "./kompi-debugger.html",
   "scope": "./",
   "display": "standalone",

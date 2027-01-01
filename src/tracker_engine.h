@@ -19,6 +19,12 @@ enum class LoraModeConfig : uint8_t {
     LORA_ONLY = 2,
 };
 
+enum class LoraRegion : uint8_t {
+    AU915 = 0,
+    EU868 = 1,
+    US915 = 2,
+};
+
 enum class PeerState : uint8_t {
     ACTIVE_BLE    = 0,
     MISSING_BLE   = 1,
@@ -30,6 +36,7 @@ struct TrackerConfig {
     DeviceRole     role             = DeviceRole::SLAVE;
     uint16_t       netId            = KOMPI_DEFAULT_NET_ID;
     uint32_t       reportIntervalMs = KOMPI_DEFAULT_REPORT_MS;
+    LoraRegion     loraRegion       = LoraRegion::AU915;
     LoraModeConfig loraMode         = LoraModeConfig::AUTO;
     int8_t         loraTxPowerDbm   = KOMPI_LORA_DEFAULT_TX_DBM;
     uint32_t       loraFreqHz       = KOMPI_LORA_FREQ_HZ;
@@ -72,6 +79,8 @@ struct RxAction {
     MeshPacket     relayPkt{};
     bool           controlApplied = false;
     LoraModeConfig newLoraMode    = LoraModeConfig::AUTO;
+    bool           regionApplied  = false;
+    LoraRegion     newLoraRegion  = LoraRegion::AU915;
 };
 
 struct EngineTickActions {
@@ -149,6 +158,13 @@ public:
     const char* selfShortSuffix() const { return selfShortSuffix_; }
 
     static const char* loraModeString(LoraModeConfig mode);
+    static const char* loraRegionString(LoraRegion region);
+    static bool        parseLoraRegionString(const char* s, LoraRegion& outRegion);
+    static uint32_t    defaultFreqForRegion(LoraRegion region);
+    static void        freqBoundsForRegion(LoraRegion region, uint32_t& outMinHz, uint32_t& outMaxHz);
+    static bool        isFreqValidForRegion(LoraRegion region, uint32_t freqHz);
+    static int8_t      maxTxPowerForRegion(LoraRegion region, uint32_t freqHz);
+    static void        sanitizeLoraConfig(TrackerConfig& cfg);
 
     /// Build a remote-control MeshPacket (e.g. CTRL_CMD_SET_LORA_MODE) and record in SeenCache.
     MeshPacket buildControlPacket(uint8_t cmd, uint8_t arg, uint8_t ttl, uint32_t nowMs);

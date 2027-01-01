@@ -10,7 +10,8 @@ constexpr uint8_t PKT_MAGIC_MASTER_BEACON = 0x12;
 constexpr uint8_t PKT_MAGIC_CONTROL       = 0x13;
 constexpr uint8_t PKT_MAGIC_NODE_INFO     = 0x14;
 
-constexpr uint8_t CTRL_CMD_SET_LORA_MODE  = 0x01;
+constexpr uint8_t CTRL_CMD_SET_LORA_MODE   = 0x01;
+constexpr uint8_t CTRL_CMD_SET_LORA_REGION = 0x02;
 
 constexpr uint8_t FLAG_IS_MASTER          = 0x10;
 constexpr uint8_t FLAG_GPS_VALID          = 0x20;

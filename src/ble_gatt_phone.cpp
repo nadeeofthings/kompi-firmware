@@ -138,6 +138,7 @@ std::string BleGattPhone::buildConfigJson(const TrackerConfig& cfg) const {
     snprintf(netBuf, sizeof(netBuf), "%04X", cfg.netId);
     doc["net_id"] = netBuf;
     doc["report_interval_ms"] = cfg.reportIntervalMs;
+    doc["lora_region"] = TrackerEngine::loraRegionString(cfg.loraRegion);
     doc["lora_mode"] = TrackerEngine::loraModeString(cfg.loraMode);
     doc["lora_tx_power_dbm"] = cfg.loraTxPowerDbm;
     doc["lora_freq_hz"] = cfg.loraFreqHz;
@@ -256,6 +257,10 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
     bool cfgModified = false;
     bool hasBcast = false;
     LoraModeConfig bcastMode = LoraModeConfig::AUTO;
+    bool regionExplicit = false;
+    bool freqExplicit = false;
+    bool hasRegionBcast = false;
+    LoraRegion bcastRegion = LoraRegion::AU915;
 
     if (doc["role"].is<const char*>()) {
         String r = doc["role"].as<const char*>();
@@ -329,21 +334,74 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
         }
     }
 
+    if (doc["lora_region"].is<const char*>()) {
+        LoraRegion parsedReg = LoraRegion::AU915;
+        if (TrackerEngine::parseLoraRegionString(doc["lora_region"].as<const char*>(), parsedReg)) {
+            next.loraRegion = parsedReg;
+            regionExplicit = true;
+            cfgModified = true;
+        } else {
+            if (gCharConfig) {
+                gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"invalid lora_region\"}"));
+                if (phoneConnected_) gCharConfig->notify();
+            }
+            return;
+        }
+    }
+
+    if (doc["broadcast_lora_region"].is<const char*>()) {
+        if (TrackerEngine::parseLoraRegionString(doc["broadcast_lora_region"].as<const char*>(), bcastRegion)) {
+            next.loraRegion = bcastRegion;
+            regionExplicit = true;
+            hasRegionBcast = true;
+            cfgModified = true;
+        } else {
+            if (gCharConfig) {
+                gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"invalid broadcast_lora_region\"}"));
+                if (phoneConnected_) gCharConfig->notify();
+            }
+            return;
+        }
+    }
+
     if (doc["lora_tx_power_dbm"].is<int>()) {
-        int pwr = doc["lora_tx_power_dbm"].as<int>();
-        if (pwr < KOMPI_LORA_MIN_TX_DBM) pwr = KOMPI_LORA_MIN_TX_DBM;
-        if (pwr > KOMPI_LORA_MAX_TX_DBM) pwr = KOMPI_LORA_MAX_TX_DBM;
-        next.loraTxPowerDbm = static_cast<int8_t>(pwr);
+        next.loraTxPowerDbm = static_cast<int8_t>(doc["lora_tx_power_dbm"].as<int>());
         cfgModified = true;
     }
 
     if (doc["lora_freq_hz"].is<uint32_t>()) {
         uint32_t f = doc["lora_freq_hz"].as<uint32_t>();
-        if (f >= 915000000UL && f <= 928000000UL) {
-            next.loraFreqHz = f;
-            cfgModified = true;
+        freqExplicit = true;
+        if (regionExplicit) {
+            if (!TrackerEngine::isFreqValidForRegion(next.loraRegion, f)) {
+                if (gCharConfig) {
+                    gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"lora_freq_hz out of range for region\"}"));
+                    if (phoneConnected_) gCharConfig->notify();
+                }
+                return;
+            }
+        } else if (!TrackerEngine::isFreqValidForRegion(next.loraRegion, f)) {
+            if (TrackerEngine::isFreqValidForRegion(LoraRegion::EU868, f)) {
+                next.loraRegion = LoraRegion::EU868;
+            } else if (TrackerEngine::isFreqValidForRegion(LoraRegion::US915, f)) {
+                next.loraRegion = LoraRegion::US915;
+            } else {
+                if (gCharConfig) {
+                    gCharConfig->setValue(std::string("{\"ok\":false,\"error\":\"invalid lora_freq_hz\"}"));
+                    if (phoneConnected_) gCharConfig->notify();
+                }
+                return;
+            }
         }
+        next.loraFreqHz = f;
+        cfgModified = true;
     }
+
+    if (regionExplicit && !freqExplicit) {
+        next.loraFreqHz = TrackerEngine::defaultFreqForRegion(next.loraRegion);
+    }
+
+    TrackerEngine::sanitizeLoraConfig(next);
 
     portENTER_CRITICAL(&gCfgMux);
     if (cfgModified) {
@@ -354,6 +412,10 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
     if (hasBcast) {
         pendingUpdate_.broadcastLoraMode = true;
         pendingUpdate_.broadcastMode = bcastMode;
+    }
+    if (hasRegionBcast) {
+        pendingUpdate_.broadcastLoraRegion = true;
+        pendingUpdate_.broadcastRegion = bcastRegion;
     }
     if (doc["epoch_ms"].is<uint64_t>()) {
         pendingUpdate_.hasEpochSeed = true;
@@ -380,11 +442,15 @@ void BleGattPhone::handleConfigWrite(const std::string& rawJson) {
     snprintf(netBuf, sizeof(netBuf), "%04X", next.netId);
     ack["net_id"] = netBuf;
     ack["report_interval_ms"] = next.reportIntervalMs;
+    ack["lora_region"] = TrackerEngine::loraRegionString(next.loraRegion);
     ack["lora_mode"] = TrackerEngine::loraModeString(next.loraMode);
     ack["lora_tx_power_dbm"] = next.loraTxPowerDbm;
     ack["lora_freq_hz"] = next.loraFreqHz;
     if (hasBcast) {
         ack["broadcast_lora_mode"] = TrackerEngine::loraModeString(bcastMode);
+    }
+    if (hasRegionBcast) {
+        ack["broadcast_lora_region"] = TrackerEngine::loraRegionString(bcastRegion);
     }
     std::string ackStr;
     serializeJson(ack, ackStr);

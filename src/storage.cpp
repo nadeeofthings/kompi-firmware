@@ -36,15 +36,17 @@ TrackerConfig StorageManager::loadConfig() {
                        : LoraModeConfig::AUTO;
 
     int8_t txDbm = prefs.getChar("tx_dbm", KOMPI_LORA_DEFAULT_TX_DBM);
-    if (txDbm < KOMPI_LORA_MIN_TX_DBM) txDbm = KOMPI_LORA_MIN_TX_DBM;
-    if (txDbm > KOMPI_LORA_MAX_TX_DBM) txDbm = KOMPI_LORA_MAX_TX_DBM;
     cfg.loraTxPowerDbm = txDbm;
 
-    uint32_t freqHz = prefs.getULong("lora_hz", KOMPI_LORA_FREQ_HZ);
-    if (freqHz < 915000000UL || freqHz > 928000000UL) {
-        freqHz = KOMPI_LORA_FREQ_HZ;
-    }
-    cfg.loraFreqHz = freqHz;
+    uint8_t regVal = prefs.getUChar("region", static_cast<uint8_t>(LoraRegion::AU915));
+    cfg.loraRegion = (regVal <= static_cast<uint8_t>(LoraRegion::US915))
+                         ? static_cast<LoraRegion>(regVal)
+                         : LoraRegion::AU915;
+
+    cfg.loraFreqHz = prefs.getULong(
+        "lora_hz",
+        TrackerEngine::defaultFreqForRegion(cfg.loraRegion));
+    TrackerEngine::sanitizeLoraConfig(cfg);
 
     prefs.end();
     return cfg;
@@ -63,6 +65,7 @@ void StorageManager::saveConfig(const TrackerConfig& cfg) {
                                 ? static_cast<uint8_t>(LoraModeConfig::FORCE_ON)
                                 : static_cast<uint8_t>(LoraModeConfig::AUTO);
     prefs.putUChar("lora_mode", savedLoraMode);
+    prefs.putUChar("region", static_cast<uint8_t>(cfg.loraRegion));
     prefs.putChar("tx_dbm", cfg.loraTxPowerDbm);
     prefs.putULong("lora_hz", cfg.loraFreqHz);
     prefs.end();
